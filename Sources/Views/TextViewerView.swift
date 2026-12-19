@@ -70,7 +70,7 @@ struct TextFileView: View {
                 if let read = read {
                     data = read
                 }
-                if let end = try? handle.read(upToCount: 1), let end = end, !end.isEmpty {
+                if let extra = try? handle.read(upToCount: 1), !extra.isEmpty {
                     truncated = true
                 }
             }
