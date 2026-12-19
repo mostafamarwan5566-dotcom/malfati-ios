@@ -1,10 +1,7 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct FileBrowserView: View {
     @EnvironmentObject private var store: FileStore
-    @State private var showFileImporter = false
-    @State private var showFolderImporter = false
     @FocusState private var searchFocused: Bool
 
     var body: some View {
@@ -28,20 +25,6 @@ struct FileBrowserView: View {
             if let toast = store.toastMessage {
                 toastView(toast)
             }
-        }
-        .fileImporter(
-            isPresented: $showFileImporter,
-            allowedContentTypes: [UTType.data],
-            allowsMultipleSelection: true
-        ) { result in
-            handleImportResult(result)
-        }
-        .fileImporter(
-            isPresented: $showFolderImporter,
-            allowedContentTypes: [UTType.folder],
-            allowsMultipleSelection: true
-        ) { result in
-            handleImportResult(result)
         }
         .sheet(item: $store.previewTarget, onDismiss: { store.refresh() }) { target in
             PreviewSheet(url: target.url)
@@ -110,12 +93,12 @@ struct FileBrowserView: View {
 
             Menu {
                 Button {
-                    showFileImporter = true
+                    pickFiles()
                 } label: {
                     Label("استيراد ملفات", systemImage: "square.and.arrow.down")
                 }
                 Button {
-                    showFolderImporter = true
+                    pickFolder()
                 } label: {
                     Label("استيراد مجلد", systemImage: "folder.badge.plus")
                 }
@@ -326,7 +309,7 @@ struct FileBrowserView: View {
                     .padding(.horizontal, 34)
                 HStack(spacing: 12) {
                     Button {
-                        showFileImporter = true
+                        pickFiles()
                     } label: {
                         Label("استيراد ملفات", systemImage: "square.and.arrow.down")
                             .font(.footnote.weight(.bold))
@@ -405,12 +388,15 @@ struct FileBrowserView: View {
         .transition(.opacity)
     }
 
-    private func handleImportResult(_ result: Result<[URL], Error>) {
-        switch result {
-        case .success(let urls):
+    private func pickFiles() {
+        DocumentPicker.present(mode: .files, allowsMultiple: true) { urls in
             store.importFiles(urls)
-        case .failure(let error):
-            store.showToast("تعذّر فتح الملفات: \(error.localizedDescription)")
+        }
+    }
+
+    private func pickFolder() {
+        DocumentPicker.present(mode: .folder, allowsMultiple: true) { urls in
+            store.importFiles(urls)
         }
     }
 }
