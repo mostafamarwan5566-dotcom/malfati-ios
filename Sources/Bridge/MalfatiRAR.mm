@@ -54,7 +54,11 @@
                          overwrite:YES
                           progress:^(URKFileInfo *currentFile, CGFloat percentArchiveDecompressed) {
         if (progress) {
-            double fraction = (double)percentArchiveDecompressed / 100.0;
+            // UnrarKit reports a 0...1 fraction; stay tolerant of 0...100 too.
+            double fraction = (double)percentArchiveDecompressed;
+            if (fraction > 1.0) {
+                fraction /= 100.0;
+            }
             if (fraction < 0) fraction = 0;
             if (fraction > 1) fraction = 1;
             progress(fraction);

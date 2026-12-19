@@ -160,7 +160,8 @@ enum ArchiveService {
                     )
                 }
             } catch {
-                throw mapRARError(error)
+                let hasPassword = !(password ?? "").isEmpty
+                throw mapRARError(error, passwordProvided: hasPassword)
             }
 
         case .sevenZip:
@@ -254,7 +255,8 @@ enum ArchiveService {
                     progress(fraction)
                 }
             } catch {
-                throw mapRARError(error)
+                let hasPassword = !(password ?? "").isEmpty
+                throw mapRARError(error, passwordProvided: hasPassword)
             }
             progress(1)
 
@@ -307,7 +309,8 @@ enum ArchiveService {
             do {
                 return try MalfatiRAR.extractEntry(named: entry.path, fromArchiveAt: url, password: password)
             } catch {
-                let mapped = mapRARError(error)
+                let hasPassword = !(password ?? "").isEmpty
+                let mapped = mapRARError(error, passwordProvided: hasPassword)
                 if mapped == .wrongPassword || mapped == .passwordRequired {
                     throw mapped
                 }
@@ -452,7 +455,7 @@ enum ArchiveService {
         return .corrupt
     }
 
-    private static func mapRARError(_ error: Error) -> ArchiveError {
+    private static func mapRARError(_ error: Error, passwordProvided: Bool = false) -> ArchiveError {
         if let archiveError = error as? ArchiveError {
             return archiveError
         }
@@ -461,7 +464,7 @@ enum ArchiveService {
             switch ns.code {
             case 22: return .passwordRequired
             case 24: return .wrongPassword
-            case 13, 14: return .corrupt
+            case 12, 13, 14: return passwordProvided ? .wrongPassword : .corrupt
             case 25: return .tooLarge
             default: break
             }
