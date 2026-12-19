@@ -530,7 +530,7 @@ struct ArchiveBrowserScreen: View {
     }
 
     private var folderCount: Int {
-        let dirs = model.entries.filter { $0.isDirectory }.map { $0.path }
+        let dirs = model.entries.filter { $0.isDirectory && !$0.path.isEmpty }.map { $0.path }
         return Set(dirs).count
     }
 

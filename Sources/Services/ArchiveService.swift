@@ -307,7 +307,17 @@ enum ArchiveService {
             do {
                 return try MalfatiRAR.extractEntry(named: entry.path, fromArchiveAt: url, password: password)
             } catch {
-                throw mapRARError(error)
+                let mapped = mapRARError(error)
+                if mapped == .wrongPassword || mapped == .passwordRequired {
+                    throw mapped
+                }
+                // RAR archives created on Windows may store backslash separators.
+                let alternate = entry.path.replacingOccurrences(of: "/", with: "\\")
+                if alternate != entry.path,
+                   let data = try? MalfatiRAR.extractEntry(named: alternate, fromArchiveAt: url, password: password) {
+                    return data
+                }
+                throw mapped
             }
 
         case .gzip, .bzip2, .xz:
