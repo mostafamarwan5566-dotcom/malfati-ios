@@ -1,0 +1,371 @@
+import Combine
+import Foundation
+import UIKit
+
+final class FileStore: ObservableObject {
+    enum SortKey: String, CaseIterable, Identifiable {
+        case name
+        case date
+        case size
+        case kind
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .name: return "الاسم"
+            case .date: return "التاريخ"
+            case .size: return "الحجم"
+            case .kind: return "النوع"
+            }
+        }
+    }
+
+    @Published var directoryStack: [URL] = []
+    @Published private(set) var items: [FileItem] = []
+    @Published var sortKey: SortKey = .name
+    @Published var ascending = true
+    @Published var searchText = ""
+
+    @Published var toastMessage: String?
+    @Published var busyMessage: String?
+    @Published var busyProgress: Double?
+
+    @Published var previewTarget: PreviewTarget?
+    @Published var infoItem: FileItem?
+    @Published var shareTarget: PreviewTarget?
+    @Published var renameTarget: FileItem?
+    @Published var renameText: String = ""
+    @Published var deleteTarget: FileItem?
+    @Published var moveTarget: FileItem?
+
+    let rootDirectory: URL
+    private var toastWorkItem: DispatchWorkItem?
+
+    init() {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        rootDirectory = docs
+        try? FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
+        directoryStack = [docs]
+        cleanupTempPreviews()
+        refresh()
+    }
+
+    var currentDirectory: URL {
+        directoryStack.last ?? rootDirectory
+    }
+
+    var canGoBack: Bool {
+        directoryStack.count > 1
+    }
+
+    var currentTitle: String {
+        currentDirectory.standardizedFileURL == rootDirectory.standardizedFileURL ? "ملفاتي" : currentDirectory.lastPathComponent
+    }
+
+    var visibleItems: [FileItem] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return items }
+        return items.filter { item in
+            item.name.localizedStandardContains(query) || item.kind.title.localizedStandardContains(query)
+        }
+    }
+
+    // MARK: - Loading
+
+    func refresh() {
+        let dir = currentDirectory
+        let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey, .creationDateKey]
+        let urls = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])) ?? []
+        var loaded = urls.compactMap { FileItem.load(url: $0) }
+        sort(&loaded)
+        items = loaded
+    }
+
+    func setSort(_ key: SortKey) {
+        if sortKey == key {
+            ascending.toggle()
+        } else {
+            sortKey = key
+            ascending = true
+        }
+        var copy = items
+        sort(&copy)
+        items = copy
+    }
+
+    private func sort(_ list: inout [FileItem]) {
+        let ascending = self.ascending
+        let key = self.sortKey
+        list.sort { a, b in
+            if a.isDirectory != b.isDirectory {
+                return a.isDirectory
+            }
+            let result: ComparisonResult
+            switch key {
+            case .name:
+                result = a.name.localizedStandardCompare(b.name)
+            case .date:
+                let da = a.modified ?? .distantPast
+                let db = b.modified ?? .distantPast
+                result = da == db ? .orderedSame : (da < db ? .orderedAscending : .orderedDescending)
+            case .size:
+                result = a.size == b.size ? .orderedSame : (a.size < b.size ? .orderedAscending : .orderedDescending)
+            case .kind:
+                result = a.kind.title.localizedStandardCompare(b.kind.title)
+            }
+            if result == .orderedSame {
+                return a.name.localizedStandardCompare(b.name) == .orderedAscending
+            }
+            return ascending ? result == .orderedAscending : result == .orderedDescending
+        }
+    }
+
+    // MARK: - Navigation
+
+    func openDirectory(_ url: URL) {
+        searchText = ""
+        directoryStack.append(url)
+        refresh()
+    }
+
+    func goBack() {
+        guard canGoBack else { return }
+        searchText = ""
+        directoryStack.removeLast()
+        refresh()
+    }
+
+    func goToRoot() {
+        searchText = ""
+        directoryStack = [rootDirectory]
+        refresh()
+    }
+
+    // MARK: - Preview / share / info
+
+    func presentPreview(for url: URL) {
+        previewTarget = PreviewTarget(url: url)
+    }
+
+    func presentShare(for url: URL) {
+        shareTarget = PreviewTarget(url: url)
+    }
+
+    // MARK: - Folder creation
+
+    func createFolder() {
+        let url = ArchiveService.uniqueURL(in: currentDirectory, name: "مجلد جديد")
+        do {
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            refresh()
+            showToast("تم إنشاء مجلد جديد")
+        } catch {
+            showToast("تعذّر إنشاء المجلد.")
+        }
+    }
+
+    // MARK: - Importing
+
+    func importFiles(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        let destDir = currentDirectory
+        busyMessage = "جاري استيراد الملفات…"
+        busyProgress = 0
+        DispatchQueue.global(qos: .userInitiated).async {
+            let fm = FileManager.default
+            var imported = 0
+            var firstError: String?
+            for (index, source) in urls.enumerated() {
+                let scoped = source.startAccessingSecurityScopedResource()
+                let name = source.lastPathComponent.isEmpty ? "ملف" : source.lastPathComponent
+                let dest = ArchiveService.uniqueURL(in: destDir, name: name)
+                do {
+                    try fm.copyItem(at: source, to: dest)
+                    imported += 1
+                } catch {
+                    if firstError == nil { firstError = error.localizedDescription }
+                }
+                if scoped { source.stopAccessingSecurityScopedResource() }
+                DispatchQueue.main.async {
+                    self.busyProgress = Double(index + 1) / Double(urls.count)
+                }
+            }
+            DispatchQueue.main.async {
+                self.busyMessage = nil
+                self.busyProgress = nil
+                self.refresh()
+                if let error = firstError, imported == 0 {
+                    self.showToast("تعذّر الاستيراد: \(error)")
+                } else if let error = firstError {
+                    self.showToast("تم استيراد \(imported) ملف، وتعذّر ملف: \(error)")
+                } else {
+                    self.showToast("تم استيراد \(imported) ملف")
+                }
+            }
+        }
+    }
+
+    func handleOpenURL(_ url: URL) {
+        guard url.isFileURL else { return }
+        let std = url.standardizedFileURL.path
+        let root = rootDirectory.standardizedFileURL.path
+        if std == root || std.hasPrefix(root + "/") {
+            refresh()
+        } else {
+            importFiles([url])
+        }
+    }
+
+    // MARK: - Rename
+
+    func beginRename(_ item: FileItem) {
+        renameText = item.name
+        renameTarget = item
+    }
+
+    func commitRename() {
+        guard let item = renameTarget else { return }
+        let newName = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
+        renameTarget = nil
+        guard !newName.isEmpty, newName != item.name else { return }
+        if newName.contains("/") || newName.contains(":") || newName == "." || newName == ".." {
+            showToast("الاسم غير صالح.")
+            return
+        }
+        let dest = item.url.deletingLastPathComponent().appendingPathComponent(newName)
+        if FileManager.default.fileExists(atPath: dest.path) {
+            showToast("الاسم «\(newName)» مستخدم بالفعل.")
+            return
+        }
+        do {
+            try FileManager.default.moveItem(at: item.url, to: dest)
+            refresh()
+            showToast("تم تغيير الاسم")
+        } catch {
+            showToast("تعذّر تغيير الاسم: \(error.localizedDescription)")
+        }
+    }
+
+    // MARK: - Delete
+
+    func requestDelete(_ item: FileItem) {
+        deleteTarget = item
+    }
+
+    func confirmDelete() {
+        guard let item = deleteTarget else { return }
+        deleteTarget = nil
+        do {
+            try FileManager.default.removeItem(at: item.url)
+            refresh()
+            showToast("تم حذف «\(item.name)»")
+        } catch {
+            showToast("تعذّر الحذف: \(error.localizedDescription)")
+        }
+    }
+
+    // MARK: - Duplicate
+
+    func duplicate(_ item: FileItem) {
+        let fm = FileManager.default
+        let dir = item.url.deletingLastPathComponent()
+        let ns = item.name as NSString
+        let base = ns.deletingPathExtension
+        let ext = ns.pathExtension
+        var candidate = base + " نسخة" + (ext.isEmpty ? "" : "." + ext)
+        var counter = 1
+        while fm.fileExists(atPath: dir.appendingPathComponent(candidate).path) {
+            counter += 1
+            candidate = "\(base) نسخة \(counter)" + (ext.isEmpty ? "" : "." + ext)
+        }
+        let dest = dir.appendingPathComponent(candidate)
+        do {
+            try fm.copyItem(at: item.url, to: dest)
+            refresh()
+            showToast("تم إنشاء نسخة")
+        } catch {
+            showToast("تعذّر النسخ: \(error.localizedDescription)")
+        }
+    }
+
+    // MARK: - Move
+
+    func move(item: FileItem, to destinationDir: URL) {
+        let fm = FileManager.default
+        let destStd = destinationDir.standardizedFileURL.path
+        let srcStd = item.url.standardizedFileURL.path
+        if destStd == item.url.deletingLastPathComponent().standardizedFileURL.path { return }
+        if item.isDirectory && (destStd == srcStd || destStd.hasPrefix(srcStd + "/")) {
+            showToast("لا يمكن نقل المجلد داخل نفسه.")
+            return
+        }
+        let target = ArchiveService.uniqueURL(in: destinationDir, name: item.name)
+        do {
+            try fm.moveItem(at: item.url, to: target)
+            refresh()
+            let name = destinationDir.standardizedFileURL == rootDirectory.standardizedFileURL ? "ملفاتي" : destinationDir.lastPathComponent
+            showToast("تم النقل إلى «\(name)»")
+        } catch {
+            showToast("تعذّر النقل: \(error.localizedDescription)")
+        }
+    }
+
+    // MARK: - Zip creation
+
+    func createZip(for selected: [FileItem]) {
+        guard !selected.isEmpty else { return }
+        let dir = currentDirectory
+        let zipName: String
+        if selected.count == 1 {
+            let item = selected[0]
+            let base = item.isDirectory ? item.name : (item.name as NSString).deletingPathExtension
+            zipName = (base.isEmpty ? "أرشيف" : base) + ".zip"
+        } else {
+            zipName = "ملفات.zip"
+        }
+        let zipURL = ArchiveService.uniqueURL(in: dir, name: zipName)
+        let urls = selected.map { $0.url }
+        busyMessage = "جاري ضغط الملفات…"
+        busyProgress = 0
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                try ZipWriter.zip(items: urls, to: zipURL) { fraction in
+                    DispatchQueue.main.async {
+                        self.busyProgress = fraction
+                    }
+                }
+                DispatchQueue.main.async {
+                    self.busyMessage = nil
+                    self.busyProgress = nil
+                    self.refresh()
+                    self.showToast("تم إنشاء \(zipURL.lastPathComponent)")
+                }
+            } catch {
+                try? FileManager.default.removeItem(at: zipURL)
+                DispatchQueue.main.async {
+                    self.busyMessage = nil
+                    self.busyProgress = nil
+                    self.showToast("تعذّر الضغط: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    // MARK: - Misc
+
+    func cleanupTempPreviews() {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("MalfatiPreview", isDirectory: true)
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    func showToast(_ text: String) {
+        toastMessage = text
+        toastWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.toastMessage = nil
+        }
+        toastWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.2, execute: item)
+    }
+}
