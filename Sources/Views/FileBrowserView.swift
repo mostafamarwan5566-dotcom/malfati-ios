@@ -38,6 +38,9 @@ struct FileBrowserView: View {
         .sheet(item: $store.shareTarget) { target in
             ActivityView(items: [target.url])
         }
+        .sheet(isPresented: $store.showLocationsSheet) {
+            LocationsSheetView().environmentObject(store)
+        }
         .alert("إعادة تسمية", isPresented: Binding(
             get: { store.renameTarget != nil },
             set: { if !$0 { store.renameTarget = nil } }
@@ -74,19 +77,35 @@ struct FileBrowserView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("رجوع")
             } else {
-                Image(systemName: "folder.fill")
-                    .font(.system(size: 21, weight: .semibold))
-                    .foregroundColor(.accentColor)
-                    .frame(width: 38, height: 38)
+                Button {
+                    store.showLocationsSheet = true
+                } label: {
+                    ZStack(alignment: .bottomTrailing) {
+                        Image(systemName: "folder.fill")
+                            .font(.system(size: 21, weight: .semibold))
+                            .foregroundColor(.accentColor)
+                            .frame(width: 38, height: 38)
+                            .background(Color.accentColor.opacity(0.12), in: Circle())
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8, weight: .heavy))
+                            .foregroundColor(.white)
+                            .padding(3)
+                            .background(Color.accentColor, in: Circle())
+                            .offset(x: 1, y: 1)
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("المواقع")
             }
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(store.currentTitle)
                     .font(.title3.weight(.heavy))
                     .lineLimit(1)
-                Text(isAtRoot ? "الملفات المحفوظة على الآيفون" : "\(store.items.count) عنصر")
+                Text(store.isAtRoot ? store.currentSubtitle : "\(store.items.count) عنصر)")
                     .font(.caption2)
                     .foregroundColor(.secondary)
+                    .lineLimit(1)
             }
 
             Spacer(minLength: 0)
@@ -142,10 +161,6 @@ struct FileBrowserView: View {
         .padding(.horizontal, 16)
         .padding(.top, 6)
         .padding(.bottom, 6)
-    }
-
-    private var isAtRoot: Bool {
-        store.currentDirectory.standardizedFileURL == store.rootDirectory.standardizedFileURL
     }
 
     // MARK: - Search
@@ -332,6 +347,15 @@ struct FileBrowserView: View {
                     .buttonStyle(.plain)
                 }
                 .padding(.top, 4)
+                Button {
+                    store.showLocationsSheet = true
+                } label: {
+                    Label("أضف مجلد Downloads أو أي مجلد من الملفات", systemImage: "folder")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.accentColor)
+                        .padding(.top, 2)
+                }
+                .buttonStyle(.plain)
             } else {
                 Text("مفيش نتائج لـ «\(store.searchText)»")
                     .font(.headline.weight(.bold))

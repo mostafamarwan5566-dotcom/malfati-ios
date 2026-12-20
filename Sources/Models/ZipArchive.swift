@@ -149,12 +149,15 @@ enum ZipArchive {
 
     static func safeTarget(base: URL, relativePath: String) -> URL? {
         let cleaned = relativePath.replacingOccurrences(of: "\\", with: "/")
+        if cleaned.hasPrefix("/") { return nil }
         let parts = cleaned.split(separator: "/").map(String.init).filter { !$0.isEmpty && $0 != "." }
         guard !parts.isEmpty, !parts.contains("..") else { return nil }
-        let url = parts.reduce(base) { $0.appendingPathComponent($1) }.standardizedFileURL
-        let root = base.standardizedFileURL.path
-        guard url.path == root || url.path.hasPrefix(root + "/") else { return nil }
-        return url
+        // Parts are validated (no "..", no absolute path), so appending them
+        // keeps the target inside `base`. Do not use `standardizedFileURL`
+        // prefix checks here: on iOS, existing directories and not-yet-created
+        // files can standardize to different prefixes (/var vs /private/var),
+        // which silently dropped every extracted entry.
+        return parts.reduce(base) { $0.appendingPathComponent($1) }
     }
 
     private static func parseEntries(_ data: Data) throws -> [ParsedEntry] {

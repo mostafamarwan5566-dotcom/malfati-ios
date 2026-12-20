@@ -2,6 +2,18 @@ import Combine
 import Foundation
 import UIKit
 
+struct SavedLocation: Codable, Identifiable, Equatable {
+    let id: UUID
+    var name: String
+    var bookmark: Data
+}
+
+struct ResolvedLocation: Identifiable {
+    let id: UUID
+    let name: String
+    let url: URL
+}
+
 final class FileStore: ObservableObject {
     enum SortKey: String, CaseIterable, Identifiable {
         case name
@@ -38,9 +50,17 @@ final class FileStore: ObservableObject {
     @Published var renameText: String = ""
     @Published var deleteTarget: FileItem?
     @Published var moveTarget: FileItem?
+    @Published var showLocationsSheet = false
+    @Published private(set) var savedLocations: [SavedLocation] = []
+    @Published private(set) var locationsRevision = 0
 
     let rootDirectory: URL
     private var toastWorkItem: DispatchWorkItem?
+    private var resolvedLocations: [UUID: URL] = [:]
+    private var activeScopedURLs: [URL] = []
+    private(set) var currentLocationID: UUID?
+    private var currentLocationName = "ملفاتي"
+    private let locationsDefaultsKey = "malfati.savedLocations.v1"
 
     init() {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -48,19 +68,58 @@ final class FileStore: ObservableObject {
         try? FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
         directoryStack = [docs]
         cleanupTempPreviews()
+        loadSavedLocations()
         refresh()
     }
 
+    deinit {
+        for url in activeScopedURLs {
+            url.stopAccessingSecurityScopedResource()
+        }
+    }
+
     var currentDirectory: URL {
-        directoryStack.last ?? rootDirectory
+        directoryStack.last ?? currentRootDirectory
+    }
+
+    var currentRootDirectory: URL {
+        if let id = currentLocationID, let url = resolvedLocations[id] {
+            return url
+        }
+        return rootDirectory
     }
 
     var canGoBack: Bool {
         directoryStack.count > 1
     }
 
+    var isAtRoot: Bool {
+        directoryStack.count <= 1
+    }
+
+    var isExternalLocation: Bool {
+        currentLocationID != nil
+    }
+
     var currentTitle: String {
-        currentDirectory.standardizedFileURL == rootDirectory.standardizedFileURL ? "ملفاتي" : currentDirectory.lastPathComponent
+        if directoryStack.count <= 1 {
+            return currentLocationName
+        }
+        return currentDirectory.lastPathComponent
+    }
+
+    var currentSubtitle: String {
+        if isExternalLocation {
+            return "مجلد من تطبيق الملفات — تعديل مباشر"
+        }
+        return "الملفات المحفوظة على الآيفون"
+    }
+
+    var externalLocations: [ResolvedLocation] {
+        savedLocations.compactMap { saved in
+            guard let url = resolvedLocations[saved.id] else { return nil }
+            return ResolvedLocation(id: saved.id, name: saved.name, url: url)
+        }
     }
 
     var visibleItems: [FileItem] {
@@ -138,7 +197,101 @@ final class FileStore: ObservableObject {
 
     func goToRoot() {
         searchText = ""
-        directoryStack = [rootDirectory]
+        directoryStack = [currentRootDirectory]
+        refresh()
+    }
+
+    // MARK: - Locations (Downloads / folders from Files app)
+
+    private func loadSavedLocations() {
+        guard let data = UserDefaults.standard.data(forKey: locationsDefaultsKey),
+              let decoded = try? JSONDecoder().decode([SavedLocation].self, from: data) else {
+            return
+        }
+        var kept: [SavedLocation] = []
+        resolvedLocations.removeAll()
+        for var saved in decoded {
+            var stale = false
+            guard let url = try? URL(resolvingBookmarkData: saved.bookmark, options: [], relativeTo: nil, bookmarkDataIsStale: &stale) else {
+                continue
+            }
+            if url.startAccessingSecurityScopedResource() {
+                activeScopedURLs.append(url)
+                if stale, let refreshed = try? url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil) {
+                    saved.bookmark = refreshed
+                }
+                kept.append(saved)
+                resolvedLocations[saved.id] = url
+            }
+        }
+        savedLocations = kept
+        if kept.count != decoded.count {
+            persistLocations()
+        }
+    }
+
+    private func persistLocations() {
+        if let data = try? JSONEncoder().encode(savedLocations) {
+            UserDefaults.standard.set(data, forKey: locationsDefaultsKey)
+        }
+        locationsRevision += 1
+    }
+
+    func addLocation(from url: URL) {
+        let alreadyExists = externalLocations.contains { $0.url.standardizedFileURL.path == url.standardizedFileURL.path }
+        if alreadyExists {
+            showToast("المجلد «\(url.lastPathComponent)» مضاف بالفعل.")
+            return
+        }
+        guard url.startAccessingSecurityScopedResource() else {
+            showToast("تعذّر الوصول للمجلد المختار من تطبيق الملفات.")
+            return
+        }
+        do {
+            let bookmark = try url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
+            let name = url.lastPathComponent.isEmpty ? "مجلد" : url.lastPathComponent
+            let saved = SavedLocation(id: UUID(), name: name, bookmark: bookmark)
+            savedLocations.append(saved)
+            resolvedLocations[saved.id] = url
+            activeScopedURLs.append(url)
+            persistLocations()
+            showToast("تمت إضافة «\(name)» — افتحه من المواقع وعدّل ملفاته مباشرة.")
+        } catch {
+            url.stopAccessingSecurityScopedResource()
+            showToast("تعذّر حفظ إذن المجلد: \(error.localizedDescription)")
+        }
+    }
+
+    func removeLocation(id: UUID) {
+        guard let index = savedLocations.firstIndex(where: { $0.id == id }) else { return }
+        if let url = resolvedLocations[id] {
+            url.stopAccessingSecurityScopedResource()
+            activeScopedURLs.removeAll { $0 == url }
+        }
+        resolvedLocations.removeValue(forKey: id)
+        savedLocations.remove(at: index)
+        persistLocations()
+        if currentLocationID == id {
+            currentLocationID = nil
+            currentLocationName = "ملفاتي"
+            directoryStack = [rootDirectory]
+            searchText = ""
+            refresh()
+        }
+    }
+
+    func openLocation(id: UUID?) {
+        searchText = ""
+        if let id = id, let url = resolvedLocations[id] {
+            currentLocationID = id
+            currentLocationName = savedLocations.first(where: { $0.id == id })?.name ?? url.lastPathComponent
+            directoryStack = [url]
+        } else {
+            currentLocationID = nil
+            currentLocationName = "ملفاتي"
+            directoryStack = [rootDirectory]
+        }
+        showLocationsSheet = false
         refresh()
     }
 
