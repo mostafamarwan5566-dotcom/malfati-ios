@@ -62,7 +62,7 @@ enum ArchiveError: LocalizedError, Equatable {
         case .corrupt: return "تعذّر قراءة الأرشيف — الملف قد يكون تالفًا."
         case .passwordRequired: return "الأرشيف محمي بكلمة سر. اكتب كلمة المرور لفتحه."
         case .wrongPassword: return "كلمة المرور غير صحيحة."
-        case .encryptedUnsupported: return "استخراج الأرشيفات المشفرة بملف ZIP غير مدعوم حاليًا."
+        case .encryptedUnsupported: return "نوع التشفير في الأرشيف ده غير مدعوم حاليًا."
         case .entryNotFound: return "الملف مش موجود جوه الأرشيف."
         case .tooLarge: return "الأرشيف أكبر من الحد المدعوم."
         case .failed(let message): return message
@@ -119,6 +119,22 @@ enum ArchiveService {
         case .zip:
             do {
                 let items = try ZipArchive.list(url)
+                if let password = password, !password.isEmpty,
+                   let encrypted = items.filter({ $0.encrypted && !$0.isDirectory }).min(by: { $0.compressedSize < $1.compressedSize }) {
+                    // Validate the password early against the smallest encrypted entry.
+                    do {
+                        _ = try ZipArchive.entryData(index: encrypted.index, zipURL: url, password: password)
+                    } catch let error as ZipArchiveError {
+                        switch error {
+                        case .wrongPassword:
+                            throw ZipArchiveError.wrongPassword
+                        case .passwordRequired:
+                            throw ZipArchiveError.passwordRequired
+                        default:
+                            break
+                        }
+                    }
+                }
                 return items.map { item in
                     let path = cleanPath(item.name)
                     return ArchiveEntry(
@@ -244,7 +260,7 @@ enum ArchiveService {
         switch format {
         case .zip:
             do {
-                try ZipArchive.extractAll(zipURL: url, to: destination, progress: progress)
+                try ZipArchive.extractAll(zipURL: url, to: destination, password: password, progress: progress)
             } catch {
                 throw mapZipError(error)
             }
@@ -300,7 +316,7 @@ enum ArchiveService {
         switch format {
         case .zip:
             do {
-                return try ZipArchive.entryData(index: entry.index, zipURL: url)
+                return try ZipArchive.entryData(index: entry.index, zipURL: url, password: password)
             } catch {
                 throw mapZipError(error)
             }
@@ -446,6 +462,8 @@ enum ArchiveService {
             switch zipError {
             case .notAZip, .corrupt: return .corrupt
             case .encrypted: return .encryptedUnsupported
+            case .passwordRequired: return .passwordRequired
+            case .wrongPassword: return .wrongPassword
             case .entryNotFound: return .entryNotFound
             case .tooLarge, .zip64Unsupported: return .tooLarge
             case .unsupportedMethod: return .failed("طريقة الضغط المستخدمة في الـ ZIP غير مدعومة.")

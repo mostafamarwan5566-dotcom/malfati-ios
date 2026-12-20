@@ -14,6 +14,26 @@ struct ResolvedLocation: Identifiable {
     let url: URL
 }
 
+struct SharePayload: Identifiable {
+    let id = UUID()
+    let items: [URL]
+}
+
+struct MultiMoveTarget: Identifiable {
+    let id = UUID()
+    let items: [FileItem]
+}
+
+struct TrashItem: Codable, Identifiable {
+    let id: UUID
+    var name: String
+    var originalDirectory: String
+    var deletedAt: Date
+    var size: Int64
+    var isDirectory: Bool
+    var storedName: String
+}
+
 final class FileStore: ObservableObject {
     enum SortKey: String, CaseIterable, Identifiable {
         case name
@@ -45,15 +65,26 @@ final class FileStore: ObservableObject {
 
     @Published var previewTarget: PreviewTarget?
     @Published var infoItem: FileItem?
-    @Published var shareTarget: PreviewTarget?
+    @Published var shareTarget: SharePayload?
     @Published var renameTarget: FileItem?
     @Published var renameText: String = ""
-    @Published var deleteTarget: FileItem?
+    @Published var deleteTargets: [FileItem] = []
     @Published var moveTarget: FileItem?
+    @Published var moveSelectionTarget: MultiMoveTarget?
     @Published var showLocationsSheet = false
+    @Published var showTrashSheet = false
+    @Published var showDownloadBrowser = false
     @Published private(set) var savedLocations: [SavedLocation] = []
     @Published private(set) var locationsRevision = 0
     @Published var locationAlertMessage: String?
+    @Published private(set) var trashItems: [TrashItem] = []
+
+    @Published var isSelecting = false
+    @Published var selectedURLs: Set<URL> = []
+
+    @Published var zipPromptItems: [FileItem]?
+    @Published var zipPromptPassword: String = ""
+    @Published var conversionTarget: FileItem?
 
     let rootDirectory: URL
     private var toastWorkItem: DispatchWorkItem?
@@ -62,14 +93,22 @@ final class FileStore: ObservableObject {
     private(set) var currentLocationID: UUID?
     private var currentLocationName = "ملفاتي"
     private let locationsDefaultsKey = "malfati.savedLocations.v1"
+    private let supportDirectory: URL
+    private let trashDirectory: URL
+    private var trashIndexURL: URL { supportDirectory.appendingPathComponent("trash.json") }
 
     init() {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         rootDirectory = docs
         try? FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
+        supportDirectory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Malfati", isDirectory: true)
+        trashDirectory = supportDirectory.appendingPathComponent("Trash", isDirectory: true)
+        try? FileManager.default.createDirectory(at: trashDirectory, withIntermediateDirectories: true)
         directoryStack = [docs]
         cleanupTempPreviews()
         loadSavedLocations()
+        loadTrash()
         refresh()
     }
 
@@ -140,6 +179,68 @@ final class FileStore: ObservableObject {
         var loaded = urls.compactMap { FileItem.load(url: $0) }
         sort(&loaded)
         items = loaded
+        if !selectedURLs.isEmpty {
+            selectedURLs = selectedURLs.intersection(Set(loaded.map { $0.url }))
+        }
+    }
+
+    // MARK: - Selection
+
+    var selectedItems: [FileItem] {
+        items.filter { selectedURLs.contains($0.url) }
+    }
+
+    func beginSelection(with item: FileItem? = nil) {
+        isSelecting = true
+        selectedURLs = []
+        if let item = item {
+            selectedURLs = [item.url]
+        }
+    }
+
+    func endSelection() {
+        isSelecting = false
+        selectedURLs = []
+    }
+
+    func isSelected(_ item: FileItem) -> Bool {
+        selectedURLs.contains(item.url)
+    }
+
+    func toggleSelection(_ item: FileItem) {
+        if selectedURLs.contains(item.url) {
+            selectedURLs.remove(item.url)
+        } else {
+            selectedURLs.insert(item.url)
+        }
+    }
+
+    func selectAllVisible() {
+        selectedURLs = Set(visibleItems.map { $0.url })
+    }
+
+    func shareSelected() {
+        let urls = selectedItems.map { $0.url }
+        guard !urls.isEmpty else { return }
+        shareTarget = SharePayload(items: urls)
+    }
+
+    func moveSelected() {
+        let list = selectedItems
+        guard !list.isEmpty else { return }
+        moveSelectionTarget = MultiMoveTarget(items: list)
+    }
+
+    func requestZipSelected() {
+        let list = selectedItems
+        guard !list.isEmpty else { return }
+        requestZip(for: list)
+    }
+
+    func requestDeleteSelected() {
+        let list = selectedItems
+        guard !list.isEmpty else { return }
+        deleteTargets = list
     }
 
     func setSort(_ key: SortKey) {
@@ -185,6 +286,7 @@ final class FileStore: ObservableObject {
 
     func openDirectory(_ url: URL) {
         searchText = ""
+        endSelection()
         directoryStack.append(url)
         refresh()
     }
@@ -192,12 +294,14 @@ final class FileStore: ObservableObject {
     func goBack() {
         guard canGoBack else { return }
         searchText = ""
+        endSelection()
         directoryStack.removeLast()
         refresh()
     }
 
     func goToRoot() {
         searchText = ""
+        endSelection()
         directoryStack = [currentRootDirectory]
         refresh()
     }
@@ -281,28 +385,9 @@ final class FileStore: ObservableObject {
         }
     }
 
-    /// Opens the Files app directly inside the app's Documents folder
-    /// (`shareddocuments://` scheme). Lets users manage/move files without
-    /// relying on the folder security-scoped picker.
-    @discardableResult
-    func openInFilesApp() -> Bool {
-        let documents = rootDirectory.standardizedFileURL
-        let encoded = documents.path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? documents.path
-        guard let url = URL(string: "shareddocuments://\(encoded)") else {
-            locationAlertMessage = "تعذّر فتح تطبيق الملفات."
-            return false
-        }
-        UIApplication.shared.open(url, options: [:]) { [weak self] success in
-            guard !success else { return }
-            DispatchQueue.main.async {
-                self?.locationAlertMessage = "تعذّر فتح تطبيق «الملفات» تلقائيًا. افتح تطبيق الملفات يدويًا وروح إلى «On My iPhone» ثم مجلد «ملفاتي»."
-            }
-        }
-        return true
-    }
-
     func openLocation(id: UUID?) {
         searchText = ""
+        endSelection()
         if let id = id, let url = resolvedLocations[id] {
             currentLocationID = id
             currentLocationName = savedLocations.first(where: { $0.id == id })?.name ?? url.lastPathComponent
@@ -323,7 +408,132 @@ final class FileStore: ObservableObject {
     }
 
     func presentShare(for url: URL) {
-        shareTarget = PreviewTarget(url: url)
+        shareTarget = SharePayload(items: [url])
+    }
+
+    // MARK: - Trash
+
+    private func directorySize(_ url: URL) -> Int64 {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else { return 0 }
+        if !isDir.boolValue {
+            return Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        }
+        var total: Int64 = 0
+        if let enumerator = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey], options: [.skipsHiddenFiles]) {
+            for case let child as URL in enumerator {
+                let values = try? child.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+                if values?.isRegularFile == true {
+                    total += Int64(values?.fileSize ?? 0)
+                }
+            }
+        }
+        return total
+    }
+
+    private func loadTrash() {
+        guard let data = try? Data(contentsOf: trashIndexURL),
+              let decoded = try? JSONDecoder().decode([TrashItem].self, from: data) else {
+            trashItems = []
+            return
+        }
+        let fm = FileManager.default
+        let cutoff = Date().addingTimeInterval(-30 * 24 * 60 * 60)
+        var kept: [TrashItem] = []
+        for var item in decoded {
+            let stored = trashDirectory.appendingPathComponent(item.storedName)
+            if item.deletedAt < cutoff || !fm.fileExists(atPath: stored.path) {
+                if item.deletedAt < cutoff { try? fm.removeItem(at: stored) }
+                continue
+            }
+            kept.append(item)
+        }
+        trashItems = kept.sorted { $0.deletedAt > $1.deletedAt }
+        if kept.count != decoded.count {
+            persistTrash()
+        }
+    }
+
+    private func persistTrash() {
+        if let data = try? JSONEncoder().encode(trashItems) {
+            try? data.write(to: trashIndexURL, options: .atomic)
+        }
+    }
+
+    private func moveToTrash(_ item: FileItem) -> Bool {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: item.url.path) else { return false }
+        try? fm.createDirectory(at: trashDirectory, withIntermediateDirectories: true)
+        let storedName = "\(UUID().uuidString)-\(item.name)"
+        let dest = trashDirectory.appendingPathComponent(storedName)
+        do {
+            try fm.moveItem(at: item.url, to: dest)
+        } catch {
+            do {
+                try fm.copyItem(at: item.url, to: dest)
+                try fm.removeItem(at: item.url)
+            } catch {
+                return false
+            }
+        }
+        let record = TrashItem(
+            id: UUID(),
+            name: item.name,
+            originalDirectory: item.url.deletingLastPathComponent().path,
+            deletedAt: Date(),
+            size: directorySize(dest),
+            isDirectory: item.isDirectory,
+            storedName: storedName
+        )
+        trashItems.insert(record, at: 0)
+        return true
+    }
+
+    func restoreTrashItem(_ item: TrashItem) {
+        let fm = FileManager.default
+        let source = trashDirectory.appendingPathComponent(item.storedName)
+        guard fm.fileExists(atPath: source.path) else {
+            trashItems.removeAll { $0.id == item.id }
+            persistTrash()
+            showToast("العنصر مش موجود في سلة المحذوفات.")
+            return
+        }
+        var directory = URL(fileURLWithPath: item.originalDirectory, isDirectory: true)
+        var isDir: ObjCBool = false
+        if !(fm.fileExists(atPath: directory.path, isDirectory: &isDir) && isDir.boolValue) {
+            directory = currentDirectory
+        }
+        let target = ArchiveService.uniqueURL(in: directory, name: item.name)
+        do {
+            try fm.moveItem(at: source, to: target)
+            trashItems.removeAll { $0.id == item.id }
+            persistTrash()
+            refresh()
+            showToast("تم استعادة «\(item.name)»")
+        } catch {
+            showToast("تعذّر الاستعادة: \(error.localizedDescription)")
+        }
+    }
+
+    func deleteTrashItemPermanently(_ item: TrashItem) {
+        let stored = trashDirectory.appendingPathComponent(item.storedName)
+        try? FileManager.default.removeItem(at: stored)
+        trashItems.removeAll { $0.id == item.id }
+        persistTrash()
+        showToast("تم الحذف نهائيًا")
+    }
+
+    func emptyTrash() {
+        for item in trashItems {
+            try? FileManager.default.removeItem(at: trashDirectory.appendingPathComponent(item.storedName))
+        }
+        trashItems = []
+        persistTrash()
+        showToast("تم إفراغ سلة المحذوفات")
+    }
+
+    func presentDownloadBrowser() {
+        showDownloadBrowser = true
     }
 
     // MARK: - Folder creation
@@ -341,7 +551,7 @@ final class FileStore: ObservableObject {
 
     // MARK: - Importing
 
-    func importFiles(_ urls: [URL]) {
+    func importFiles(_ urls: [URL], openFirst: Bool = false) {
         guard !urls.isEmpty else { return }
         let destDir = currentDirectory
         busyMessage = "جاري استيراد الملفات…"
@@ -350,6 +560,7 @@ final class FileStore: ObservableObject {
             let fm = FileManager.default
             var imported = 0
             var firstError: String?
+            var firstDestination: URL?
             for (index, source) in urls.enumerated() {
                 let scoped = source.startAccessingSecurityScopedResource()
                 let name = source.lastPathComponent.isEmpty ? "ملف" : source.lastPathComponent
@@ -357,6 +568,7 @@ final class FileStore: ObservableObject {
                 do {
                     try fm.copyItem(at: source, to: dest)
                     imported += 1
+                    if firstDestination == nil { firstDestination = dest }
                 } catch {
                     if firstError == nil { firstError = error.localizedDescription }
                 }
@@ -376,6 +588,9 @@ final class FileStore: ObservableObject {
                 } else {
                     self.showToast("تم استيراد \(imported) ملف")
                 }
+                if openFirst, let dest = firstDestination {
+                    self.previewTarget = PreviewTarget(url: dest)
+                }
             }
         }
     }
@@ -387,7 +602,7 @@ final class FileStore: ObservableObject {
         if std == root || std.hasPrefix(root + "/") {
             refresh()
         } else {
-            importFiles([url])
+            importFiles([url], openFirst: true)
         }
     }
 
@@ -424,18 +639,34 @@ final class FileStore: ObservableObject {
     // MARK: - Delete
 
     func requestDelete(_ item: FileItem) {
-        deleteTarget = item
+        deleteTargets = [item]
     }
 
     func confirmDelete() {
-        guard let item = deleteTarget else { return }
-        deleteTarget = nil
-        do {
-            try FileManager.default.removeItem(at: item.url)
-            refresh()
-            showToast("تم حذف «\(item.name)»")
-        } catch {
-            showToast("تعذّر الحذف: \(error.localizedDescription)")
+        let targets = deleteTargets
+        deleteTargets = []
+        guard !targets.isEmpty else { return }
+        var moved = 0
+        for item in targets where moveToTrash(item) {
+            moved += 1
+        }
+        persistTrash()
+        let deletedURLs = Set(targets.map { $0.url })
+        selectedURLs.subtract(deletedURLs)
+        if isSelecting && selectedItems.isEmpty {
+            isSelecting = false
+        }
+        refresh()
+        if moved == targets.count {
+            if targets.count == 1 {
+                showToast("تم نقل «\(targets[0].name)» إلى سلة المحذوفات")
+            } else {
+                showToast("تم نقل \(moved) عناصر إلى سلة المحذوفات")
+            }
+        } else if moved > 0 {
+            showToast("تم نقل \(moved) من \(targets.count) عناصر إلى السلة")
+        } else {
+            showToast("تعذّر نقل العناصر إلى سلة المحذوفات.")
         }
     }
 
@@ -466,28 +697,70 @@ final class FileStore: ObservableObject {
     // MARK: - Move
 
     func move(item: FileItem, to destinationDir: URL) {
+        move(items: [item], to: destinationDir)
+    }
+
+    func move(items: [FileItem], to destinationDir: URL) {
         let fm = FileManager.default
         let destStd = destinationDir.standardizedFileURL.path
-        let srcStd = item.url.standardizedFileURL.path
-        if destStd == item.url.deletingLastPathComponent().standardizedFileURL.path { return }
-        if item.isDirectory && (destStd == srcStd || destStd.hasPrefix(srcStd + "/")) {
-            showToast("لا يمكن نقل المجلد داخل نفسه.")
-            return
+        var moved = 0
+        var firstError: String?
+        for item in items {
+            let srcStd = item.url.standardizedFileURL.path
+            if destStd == item.url.deletingLastPathComponent().standardizedFileURL.path { continue }
+            if item.isDirectory && (destStd == srcStd || destStd.hasPrefix(srcStd + "/")) {
+                firstError = "لا يمكن نقل المجلد «\(item.name)» داخل نفسه."
+                continue
+            }
+            let target = ArchiveService.uniqueURL(in: destinationDir, name: item.name)
+            do {
+                try fm.moveItem(at: item.url, to: target)
+                moved += 1
+            } catch {
+                if firstError == nil { firstError = error.localizedDescription }
+            }
         }
-        let target = ArchiveService.uniqueURL(in: destinationDir, name: item.name)
-        do {
-            try fm.moveItem(at: item.url, to: target)
+        if moved > 0 {
+            let movedURLs = Set(items.map { $0.url })
+            selectedURLs.subtract(movedURLs)
+            if isSelecting && selectedItems.isEmpty {
+                isSelecting = false
+            }
             refresh()
+        }
+        if let error = firstError, moved == 0 {
+            showToast("تعذّر النقل: \(error)")
+        } else if let error = firstError {
+            showToast("تم نقل \(moved) عنصر، وتعذّر بعض العناصر: \(error)")
+        } else if moved > 0 {
             let name = destinationDir.standardizedFileURL == rootDirectory.standardizedFileURL ? "ملفاتي" : destinationDir.lastPathComponent
-            showToast("تم النقل إلى «\(name)»")
-        } catch {
-            showToast("تعذّر النقل: \(error.localizedDescription)")
+            showToast(moved == 1 ? "تم النقل إلى «\(name)»" : "تم نقل \(moved) عناصر إلى «\(name)»")
         }
     }
 
     // MARK: - Zip creation
 
-    func createZip(for selected: [FileItem]) {
+    func requestZip(for selected: [FileItem]) {
+        guard !selected.isEmpty else { return }
+        zipPromptPassword = ""
+        zipPromptItems = selected
+    }
+
+    func cancelZipPrompt() {
+        zipPromptItems = nil
+        zipPromptPassword = ""
+    }
+
+    func confirmZipPrompt() {
+        let items = zipPromptItems ?? []
+        let password = zipPromptPassword
+        zipPromptItems = nil
+        zipPromptPassword = ""
+        guard !items.isEmpty else { return }
+        createZip(for: items, password: password.isEmpty ? nil : password)
+    }
+
+    func createZip(for selected: [FileItem], password: String? = nil) {
         guard !selected.isEmpty else { return }
         let dir = currentDirectory
         let zipName: String
@@ -500,11 +773,44 @@ final class FileStore: ObservableObject {
         }
         let zipURL = ArchiveService.uniqueURL(in: dir, name: zipName)
         let urls = selected.map { $0.url }
-        busyMessage = "جاري ضغط الملفات…"
+        busyMessage = password == nil ? "جاري ضغط الملفات…" : "جاري ضغط الملفات بكلمة سر…"
         busyProgress = 0
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                try ZipWriter.zip(items: urls, to: zipURL) { fraction in
+                try ZipWriter.zip(items: urls, to: zipURL, password: password) { fraction in
+                    DispatchQueue.main.async {
+                        self.busyProgress = fraction
+                    }
+                }
+                DispatchQueue.main.async {
+                    self.busyMessage = nil
+                    self.busyProgress = nil
+                    self.endSelection()
+                    self.refresh()
+                    self.showToast(password == nil ? "تم إنشاء \(zipURL.lastPathComponent)" : "تم إنشاء \(zipURL.lastPathComponent) بكلمة سر")
+                }
+            } catch {
+                try? FileManager.default.removeItem(at: zipURL)
+                DispatchQueue.main.async {
+                    self.busyMessage = nil
+                    self.busyProgress = nil
+                    self.showToast("تعذّر الضغط: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    // MARK: - Conversion
+
+    func convert(item: FileItem, to target: ConversionTarget) {
+        conversionTarget = nil
+        guard ConversionService.options(for: item).contains(where: { $0.target == target }) else { return }
+        busyMessage = target.busyMessage
+        busyProgress = nil
+        let dir = item.url.deletingLastPathComponent()
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let output = try ConversionService.convert(url: item.url, to: target, destinationDirectory: dir) { fraction in
                     DispatchQueue.main.async {
                         self.busyProgress = fraction
                     }
@@ -513,14 +819,13 @@ final class FileStore: ObservableObject {
                     self.busyMessage = nil
                     self.busyProgress = nil
                     self.refresh()
-                    self.showToast("تم إنشاء \(zipURL.lastPathComponent)")
+                    self.showToast("تم إنشاء \(output.lastPathComponent)")
                 }
             } catch {
-                try? FileManager.default.removeItem(at: zipURL)
                 DispatchQueue.main.async {
                     self.busyMessage = nil
                     self.busyProgress = nil
-                    self.showToast("تعذّر الضغط: \(error.localizedDescription)")
+                    self.showToast("تعذّر التحويل: \(error.localizedDescription)")
                 }
             }
         }

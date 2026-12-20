@@ -4,6 +4,13 @@ struct FileBrowserView: View {
     @EnvironmentObject private var store: FileStore
     @FocusState private var searchFocused: Bool
 
+    private var deleteAlertTitle: String {
+        if store.deleteTargets.count > 1 {
+            return "نقل \(store.deleteTargets.count) عناصر إلى سلة المحذوفات؟"
+        }
+        return "نقل «\(store.deleteTargets.first?.name ?? "")» إلى سلة المحذوفات؟"
+    }
+
     var body: some View {
         ZStack {
             Color(uiColor: .systemGroupedBackground).ignoresSafeArea()
@@ -15,6 +22,9 @@ struct FileBrowserView: View {
                     emptyState
                 } else {
                     fileList
+                }
+                if store.isSelecting {
+                    selectionBar
                 }
             }
 
@@ -33,13 +43,28 @@ struct FileBrowserView: View {
             InfoSheetView(item: item)
         }
         .sheet(item: $store.moveTarget) { item in
-            MoveDestinationView(item: item).environmentObject(store)
+            MoveDestinationView(items: [item]).environmentObject(store)
         }
-        .sheet(item: $store.shareTarget) { target in
-            ActivityView(items: [target.url])
+        .sheet(item: $store.moveSelectionTarget) { target in
+            MoveDestinationView(items: target.items).environmentObject(store)
+        }
+        .sheet(item: $store.shareTarget) { payload in
+            ActivityView(items: payload.items)
         }
         .sheet(isPresented: $store.showLocationsSheet) {
             LocationsSheetView().environmentObject(store)
+        }
+        .sheet(isPresented: $store.showTrashSheet) {
+            TrashView().environmentObject(store)
+        }
+        .sheet(item: $store.conversionTarget) { item in
+            ConversionSheet(item: item).environmentObject(store)
+        }
+        .fullScreenCover(isPresented: $store.showDownloadBrowser) {
+            DownloadBrowserView(destinationDirectory: store.currentDirectory, onDownloadFinished: {
+                store.refresh()
+            })
+            .environment(\.layoutDirection, .leftToRight)
         }
         .alert("إعادة تسمية", isPresented: Binding(
             get: { store.renameTarget != nil },
@@ -49,14 +74,24 @@ struct FileBrowserView: View {
             Button("حفظ") { store.commitRename() }
             Button("إلغاء", role: .cancel) { store.renameTarget = nil }
         }
-        .alert("حذف «\(store.deleteTarget?.name ?? "")»؟", isPresented: Binding(
-            get: { store.deleteTarget != nil },
-            set: { if !$0 { store.deleteTarget = nil } }
+        .alert(deleteAlertTitle, isPresented: Binding(
+            get: { !store.deleteTargets.isEmpty },
+            set: { if !$0 { store.deleteTargets = [] } }
         )) {
-            Button("حذف", role: .destructive) { store.confirmDelete() }
-            Button("إلغاء", role: .cancel) { store.deleteTarget = nil }
+            Button("نقل إلى السلة", role: .destructive) { store.confirmDelete() }
+            Button("إلغاء", role: .cancel) { store.deleteTargets = [] }
         } message: {
-            Text("سيتم حذف العنصر نهائيًا ولا يمكن التراجع عن الحذف.")
+            Text("العناصر هتتنقل لسلة المحذوفات وتقدر تستعيدها في أي وقت خلال 30 يوم.")
+        }
+        .alert("ضغط إلى ZIP", isPresented: Binding(
+            get: { store.zipPromptItems != nil },
+            set: { if !$0 { store.cancelZipPrompt() } }
+        )) {
+            SecureField("كلمة السر (اختياري)", text: $store.zipPromptPassword)
+            Button("ضغط") { store.confirmZipPrompt() }
+            Button("إلغاء", role: .cancel) { store.cancelZipPrompt() }
+        } message: {
+            Text("اكتب كلمة سر لتشفير الأرشيف أو سيبها فاضية لضغط عادي.")
         }
     }
 
@@ -64,104 +99,152 @@ struct FileBrowserView: View {
 
     private var topBar: some View {
         HStack(spacing: 10) {
-            if store.canGoBack {
+            if store.isSelecting {
                 Button {
-                    store.goBack()
+                    store.endSelection()
                 } label: {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 16, weight: .bold))
+                    Text("تم")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundColor(.accentColor)
+                        .frame(height: 38)
+                        .padding(.horizontal, 12)
+                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
+                }
+                .buttonStyle(.plain)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(store.selectedItems.isEmpty ? "تحديد العناصر" : "تم تحديد \(store.selectedItems.count)")
+                        .font(.title3.weight(.heavy))
+                        .lineLimit(1)
+                    Text("اضغط على العناصر لتحديدها")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 0)
+
+                Button {
+                    store.selectAllVisible()
+                } label: {
+                    Text("تحديد الكل")
+                        .font(.footnote.weight(.bold))
+                        .foregroundColor(.accentColor)
+                        .padding(.horizontal, 12)
+                        .frame(height: 38)
+                        .background(Color.accentColor.opacity(0.12), in: Capsule())
+                }
+                .buttonStyle(.plain)
+            } else {
+                if store.canGoBack {
+                    Button {
+                        store.goBack()
+                    } label: {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundColor(.primary)
+                            .frame(width: 38, height: 38)
+                            .background(Color(uiColor: .secondarySystemGroupedBackground), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("رجوع")
+                } else {
+                    Button {
+                        store.showLocationsSheet = true
+                    } label: {
+                        ZStack(alignment: .bottomTrailing) {
+                            Image(systemName: "folder.fill")
+                                .font(.system(size: 21, weight: .semibold))
+                                .foregroundColor(.accentColor)
+                                .frame(width: 38, height: 38)
+                                .background(Color.accentColor.opacity(0.12), in: Circle())
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8, weight: .heavy))
+                                .foregroundColor(.white)
+                                .padding(3)
+                                .background(Color.accentColor, in: Circle())
+                                .offset(x: 1, y: 1)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("المواقع")
+                }
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(store.currentTitle)
+                        .font(.title3.weight(.heavy))
+                        .lineLimit(1)
+                    Text(store.isAtRoot ? store.currentSubtitle : "\(store.items.count) عنصر)")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 0)
+
+                Menu {
+                    Button {
+                        pickFiles()
+                    } label: {
+                        Label("استيراد ملفات", systemImage: "square.and.arrow.down")
+                    }
+                    Button {
+                        pickFolder()
+                    } label: {
+                        Label("استيراد مجلد", systemImage: "folder.badge.plus")
+                    }
+                    Button {
+                        store.presentDownloadBrowser()
+                    } label: {
+                        Label("متصفح التنزيل", systemImage: "globe")
+                    }
+                    Button {
+                        store.createFolder()
+                    } label: {
+                        Label("إنشاء مجلد جديد", systemImage: "folder.fill.badge.plus")
+                    }
+                    Divider()
+                    Button {
+                        store.beginSelection()
+                    } label: {
+                        Label("تحديد", systemImage: "checkmark.circle")
+                    }
+                    Button {
+                        store.showTrashSheet = true
+                    } label: {
+                        Label("سلة المحذوفات", systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundColor(.white)
+                        .frame(width: 38, height: 38)
+                        .background(Color.accentColor, in: Circle())
+                }
+
+                Menu {
+                    ForEach(FileStore.SortKey.allCases) { key in
+                        Button {
+                            store.setSort(key)
+                        } label: {
+                            HStack {
+                                Text(key.title)
+                                Spacer()
+                                if store.sortKey == key {
+                                    Image(systemName: store.ascending ? "chevron.up" : "chevron.down")
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    Image(systemName: "arrow.up.arrow.down")
+                        .font(.system(size: 15, weight: .bold))
                         .foregroundColor(.primary)
                         .frame(width: 38, height: 38)
                         .background(Color(uiColor: .secondarySystemGroupedBackground), in: Circle())
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("رجوع")
-            } else {
-                Button {
-                    store.showLocationsSheet = true
-                } label: {
-                    ZStack(alignment: .bottomTrailing) {
-                        Image(systemName: "folder.fill")
-                            .font(.system(size: 21, weight: .semibold))
-                            .foregroundColor(.accentColor)
-                            .frame(width: 38, height: 38)
-                            .background(Color.accentColor.opacity(0.12), in: Circle())
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 8, weight: .heavy))
-                            .foregroundColor(.white)
-                            .padding(3)
-                            .background(Color.accentColor, in: Circle())
-                            .offset(x: 1, y: 1)
-                    }
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("المواقع")
+                .accessibilityLabel("ترتيب")
             }
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text(store.currentTitle)
-                    .font(.title3.weight(.heavy))
-                    .lineLimit(1)
-                Text(store.isAtRoot ? store.currentSubtitle : "\(store.items.count) عنصر)")
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-            }
-
-            Spacer(minLength: 0)
-
-            Menu {
-                Button {
-                    pickFiles()
-                } label: {
-                    Label("استيراد ملفات", systemImage: "square.and.arrow.down")
-                }
-                Button {
-                    pickFolder()
-                } label: {
-                    Label("استيراد مجلد", systemImage: "folder.badge.plus")
-                }
-                Button {
-                    store.openInFilesApp()
-                } label: {
-                    Label("فتح «ملفاتي» في تطبيق الملفات", systemImage: "folder")
-                }
-                Divider()
-                Button {
-                    store.createFolder()
-                } label: {
-                    Label("إنشاء مجلد جديد", systemImage: "folder.fill.badge.plus")
-                }
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 17, weight: .bold))
-                    .foregroundColor(.white)
-                    .frame(width: 38, height: 38)
-                    .background(Color.accentColor, in: Circle())
-            }
-
-            Menu {
-                ForEach(FileStore.SortKey.allCases) { key in
-                    Button {
-                        store.setSort(key)
-                    } label: {
-                        HStack {
-                            Text(key.title)
-                            Spacer()
-                            if store.sortKey == key {
-                                Image(systemName: store.ascending ? "chevron.up" : "chevron.down")
-                            }
-                        }
-                    }
-                }
-            } label: {
-                Image(systemName: "arrow.up.arrow.down")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundColor(.primary)
-                    .frame(width: 38, height: 38)
-                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: Circle())
-            }
-            .accessibilityLabel("ترتيب")
         }
         .padding(.horizontal, 16)
         .padding(.top, 6)
@@ -204,14 +287,18 @@ struct FileBrowserView: View {
                 ForEach(store.visibleItems) { item in
                     fileRow(item)
                         .onTapGesture {
-                            if item.isDirectory {
+                            if store.isSelecting {
+                                store.toggleSelection(item)
+                            } else if item.isDirectory {
                                 store.openDirectory(item.url)
                             } else {
                                 store.presentPreview(for: item.url)
                             }
                         }
                         .contextMenu {
-                            menuItems(for: item)
+                            if !store.isSelecting {
+                                menuItems(for: item)
+                            }
                         }
                 }
             }
@@ -223,7 +310,13 @@ struct FileBrowserView: View {
     }
 
     private func fileRow(_ item: FileItem) -> some View {
-        HStack(spacing: 12) {
+        let selected = store.isSelecting && store.isSelected(item)
+        return HStack(spacing: 12) {
+            if store.isSelecting {
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 22, weight: .medium))
+                    .foregroundColor(selected ? .accentColor : .secondary)
+            }
             FileKindIcon(kind: item.kind, size: 40)
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.name)
@@ -236,25 +329,34 @@ struct FileBrowserView: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 0)
-            Menu {
-                menuItems(for: item)
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.footnote.weight(.bold))
-                    .foregroundColor(.secondary)
-                    .frame(width: 30, height: 36)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            if item.isDirectory {
-                Image(systemName: "chevron.left")
-                    .font(.caption.weight(.bold))
-                    .foregroundColor(.secondary)
+            if !store.isSelecting {
+                Menu {
+                    menuItems(for: item)
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.footnote.weight(.bold))
+                        .foregroundColor(.secondary)
+                        .frame(width: 30, height: 36)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                if item.isDirectory {
+                    Image(systemName: "chevron.left")
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(.secondary)
+                }
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(
+            selected ? Color.accentColor.opacity(0.12) : Color(uiColor: .secondarySystemGroupedBackground),
+            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(selected ? Color.accentColor.opacity(0.55) : Color.clear, lineWidth: 1.2)
+        )
         .contentShape(Rectangle())
     }
 
@@ -289,14 +391,26 @@ struct FileBrowserView: View {
             Label("نقل إلى…", systemImage: "folder")
         }
         Button {
-            store.createZip(for: [item])
+            store.requestZip(for: [item])
         } label: {
             Label("ضغط إلى ZIP", systemImage: "archivebox")
+        }
+        if !ConversionService.options(for: item).isEmpty {
+            Button {
+                store.conversionTarget = item
+            } label: {
+                Label("تحويل الصيغة…", systemImage: "arrow.triangle.2.circlepath")
+            }
         }
         Button {
             store.infoItem = item
         } label: {
             Label("معلومات", systemImage: "info.circle")
+        }
+        Button {
+            store.beginSelection(with: item)
+        } label: {
+            Label("تحديد", systemImage: "checkmark.circle")
         }
         Divider()
         Button(role: .destructive) {
@@ -304,6 +418,53 @@ struct FileBrowserView: View {
         } label: {
             Label("حذف", systemImage: "trash")
         }
+    }
+
+    // MARK: - Selection bar
+
+    private var selectionBar: some View {
+        let hasSelection = !store.selectedItems.isEmpty
+        let single = store.selectedItems.count == 1 ? store.selectedItems.first : nil
+        let canConvert = single.map { !ConversionService.options(for: $0).isEmpty } ?? false
+        return HStack(spacing: 0) {
+            selectionButton("square.and.arrow.up", "مشاركة", enabled: hasSelection) {
+                store.shareSelected()
+            }
+            selectionButton("folder", "نقل", enabled: hasSelection) {
+                store.moveSelected()
+            }
+            selectionButton("archivebox", "ZIP", enabled: hasSelection) {
+                store.requestZipSelected()
+            }
+            selectionButton("arrow.triangle.2.circlepath", "تحويل", enabled: canConvert) {
+                if let item = single {
+                    store.conversionTarget = item
+                }
+            }
+            selectionButton("trash", "حذف", destructive: true, enabled: hasSelection) {
+                store.requestDeleteSelected()
+            }
+        }
+        .padding(.vertical, 7)
+        .padding(.horizontal, 6)
+        .background(.ultraThinMaterial)
+        .overlay(alignment: .top) { Divider().opacity(0.4) }
+    }
+
+    private func selectionButton(_ systemName: String, _ title: String, destructive: Bool = false, enabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 3) {
+                Image(systemName: systemName)
+                    .font(.system(size: 17, weight: .semibold))
+                Text(title)
+                    .font(.caption2.weight(.semibold))
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 4)
+            .foregroundColor(enabled ? (destructive ? .red : .accentColor) : .secondary.opacity(0.4))
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
     }
 
     // MARK: - Empty state
@@ -322,11 +483,11 @@ struct FileBrowserView: View {
             if store.searchText.isEmpty {
                 Text("المجلد فاضي")
                     .font(.headline.weight(.bold))
-                Text("استورد ملفاتك من تطبيق «الملفات» (ZIP / RAR / أي ملف)، أو افتح مجلد «ملفاتي» جوه تطبيق الملفات وانقل إليه ملفاتك بسهولة.")
+                Text("حمّل ملفاتك مباشرة من المتصفح جوه التطبيق (ZIP / RAR / أي ملف)، أو استوردها من تطبيق الملفات. ومن أي تطبيق تاني: مشاركة ← «ملفاتي».")
                     .font(.footnote)
                     .foregroundColor(.secondary)
                     .multilineTextAlignment(.center)
-                    .padding(.horizontal, 28)
+                    .padding(.horizontal, 26)
                 HStack(spacing: 10) {
                     Button {
                         pickFiles()
@@ -340,9 +501,9 @@ struct FileBrowserView: View {
                     }
                     .buttonStyle(.plain)
                     Button {
-                        store.openInFilesApp()
+                        store.presentDownloadBrowser()
                     } label: {
-                        Label("فتح في الملفات", systemImage: "folder")
+                        Label("متصفح التنزيل", systemImage: "globe")
                             .font(.footnote.weight(.bold))
                             .padding(.horizontal, 14)
                             .padding(.vertical, 11)

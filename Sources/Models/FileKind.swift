@@ -45,13 +45,13 @@ struct FileKind {
         "txt", "text", "md", "markdown", "log", "csv", "tsv", "nfo", "srt", "vtt", "rtf", "list",
     ]
     private static let documentExtensions: Set<String> = [
-        "doc", "docx", "pages", "odt", "rtf", "rtfd", "wpd", "tex",
+        "doc", "docx", "docm", "dotx", "pages", "odt", "rtf", "rtfd", "wpd", "tex",
     ]
     private static let spreadsheetExtensions: Set<String> = [
-        "xls", "xlsx", "numbers", "ods", "xlsm",
+        "xls", "xlsx", "xlsm", "xlsb", "xltx", "numbers", "ods",
     ]
     private static let presentationExtensions: Set<String> = [
-        "ppt", "pptx", "key", "odp",
+        "ppt", "pptx", "pptm", "ppsx", "potx", "key", "odp",
     ]
     private static let ebookExtensions: Set<String> = ["epub", "mobi", "azw", "azw3", "fb2", "djvu"]
     private static let fontExtensions: Set<String> = ["ttf", "otf", "woff", "woff2", "ttc"]

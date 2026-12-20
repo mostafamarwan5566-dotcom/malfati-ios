@@ -17,6 +17,8 @@ struct ZipEntryItem: Identifiable, Hashable {
 enum ZipArchiveError: LocalizedError {
     case notAZip
     case corrupt
+    case passwordRequired
+    case wrongPassword
     case encrypted
     case unsupportedMethod(Int)
     case zip64Unsupported
@@ -28,7 +30,9 @@ enum ZipArchiveError: LocalizedError {
         switch self {
         case .notAZip: return "الملف ده مش أرشيف ZIP صالح."
         case .corrupt: return "أرشيف ZIP فيه بيانات تالفة."
-        case .encrypted: return "أرشيف ZIP محمي بكلمة سر — استخراج الأرشيفات المشفرة غير مدعوم حاليًا."
+        case .passwordRequired: return "أرشيف ZIP محمي بكلمة سر. اكتب كلمة المرور لفتحه."
+        case .wrongPassword: return "كلمة المرور غير صحيحة."
+        case .encrypted: return "نوع تشفير أرشيف ZIP ده غير مدعوم."
         case .unsupportedMethod: return "أرشيف ZIP يستخدم طريقة ضغط غير مدعومة."
         case .zip64Unsupported: return "أرشيفات ZIP64 الأكبر من 4 جيجابايت غير مدعومة حاليًا."
         case .tooLarge: return "الأرشيف أكبر من الحد المدعوم."
@@ -49,12 +53,20 @@ enum ZipArchive {
         let localHeaderOffset: Int
         let dosTime: UInt16
         let dosDate: UInt16
+        let aesStrength: Int?
+        let aesActualMethod: Int?
 
         var isDirectory: Bool {
             name.hasSuffix("/")
         }
         var encrypted: Bool {
             (flags & 1) != 0 || method == 99 || (flags & 0x40) != 0
+        }
+        var isAES: Bool {
+            method == 99 && aesStrength != nil
+        }
+        var strongEncryptOnly: Bool {
+            (flags & 0x40) != 0 && method != 99
         }
     }
 
@@ -77,7 +89,7 @@ enum ZipArchive {
         }
     }
 
-    static func extractAll(zipURL: URL, to destination: URL, progress: ((Double) -> Void)? = nil) throws {
+    static func extractAll(zipURL: URL, to destination: URL, password: String? = nil, progress: ((Double) -> Void)? = nil) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: destination, withIntermediateDirectories: true)
         let data = try readZipData(zipURL)
@@ -98,13 +110,10 @@ enum ZipArchive {
                 try fm.createDirectory(at: target, withIntermediateDirectories: true)
                 continue
             }
-            if entry.encrypted {
-                throw ZipArchiveError.encrypted
-            }
             if entry.compressedSize > 1024 * 1024 * 1024 * 2 || entry.uncompressedSize > 1024 * 1024 * 1024 * 4 {
                 throw ZipArchiveError.tooLarge
             }
-            let fileData = try payload(for: entry, in: data)
+            let fileData = try payload(for: entry, in: data, password: password)
             try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
             do {
                 try fileData.write(to: target, options: .atomic)
@@ -114,7 +123,7 @@ enum ZipArchive {
         }
     }
 
-    static func entryData(index: Int, zipURL: URL) throws -> Data {
+    static func entryData(index: Int, zipURL: URL, password: String? = nil) throws -> Data {
         let data = try readZipData(zipURL)
         let entries = try parseEntries(data)
         guard index >= 0, index < entries.count else {
@@ -122,19 +131,17 @@ enum ZipArchive {
         }
         let entry = entries[index]
         if entry.isDirectory { return Data() }
-        if entry.encrypted { throw ZipArchiveError.encrypted }
-        return try payload(for: entry, in: data)
+        return try payload(for: entry, in: data, password: password)
     }
 
-    static func entryData(named path: String, zipURL: URL) throws -> Data {
+    static func entryData(named path: String, zipURL: URL, password: String? = nil) throws -> Data {
         let data = try readZipData(zipURL)
         let entries = try parseEntries(data)
         guard let entry = entries.first(where: { $0.name.replacingOccurrences(of: "\\", with: "/") == path }) else {
             throw ZipArchiveError.entryNotFound
         }
         if entry.isDirectory { return Data() }
-        if entry.encrypted { throw ZipArchiveError.encrypted }
-        return try payload(for: entry, in: data)
+        return try payload(for: entry, in: data, password: password)
     }
 
     // MARK: - Internals
@@ -215,6 +222,24 @@ enum ZipArchive {
             } else {
                 name = String(data: nameData, encoding: .isoLatin1) ?? String(decoding: nameData, as: UTF8.self)
             }
+            var aesStrength: Int?
+            var aesActualMethod: Int?
+            let extraStart = nameStart + nameLength
+            let extraEnd = extraStart + extraLength
+            if extraLength > 0, extraEnd <= count {
+                var p = extraStart
+                while p + 4 <= extraEnd {
+                    let fieldID = data.uint16LE(at: p)
+                    let fieldSize = Int(data.uint16LE(at: p + 2))
+                    let bodyStart = p + 4
+                    guard bodyStart + fieldSize <= extraEnd else { break }
+                    if fieldID == 0x9901, fieldSize >= 7 {
+                        aesStrength = Int(data.byte(at: bodyStart + 4))
+                        aesActualMethod = Int(data.uint16LE(at: bodyStart + 5))
+                    }
+                    p = bodyStart + fieldSize
+                }
+            }
             entries.append(ParsedEntry(
                 name: name,
                 flags: flags,
@@ -224,14 +249,16 @@ enum ZipArchive {
                 uncompressedSize: uncompressedSize,
                 localHeaderOffset: localOffset,
                 dosTime: dosTime,
-                dosDate: dosDate
+                dosDate: dosDate,
+                aesStrength: aesStrength,
+                aesActualMethod: aesActualMethod
             ))
             cursor = nameStart + nameLength + extraLength + commentLength
         }
         return entries
     }
 
-    private static func payload(for entry: ParsedEntry, in data: Data) throws -> Data {
+    private static func payload(for entry: ParsedEntry, in data: Data, password: String?) throws -> Data {
         let count = data.count
         let offset = entry.localHeaderOffset
         guard offset >= 0, offset + 30 <= count, data.uint32LE(at: offset) == 0x04034b50 else {
@@ -242,24 +269,79 @@ enum ZipArchive {
         let dataStart = offset + 30 + nameLength + extraLength
         let dataEnd = dataStart + entry.compressedSize
         guard dataStart >= 0, dataEnd <= count else { throw ZipArchiveError.corrupt }
-        if entry.uncompressedSize == 0 {
+        if entry.uncompressedSize == 0 && !entry.encrypted {
             return Data()
         }
         let compressed = data.subdata(in: dataStart..<dataEnd)
-        switch entry.method {
-        case 0:
-            if compressed.count >= entry.uncompressedSize {
-                return compressed.prefix(entry.uncompressedSize)
-            }
-            return compressed
-        case 8:
-            guard let inflated = inflateRaw(compressed, expectedSize: entry.uncompressedSize) else {
-                throw ZipArchiveError.corrupt
-            }
-            return inflated
-        default:
-            throw ZipArchiveError.unsupportedMethod(entry.method)
+
+        if entry.strongEncryptOnly {
+            throw ZipArchiveError.encrypted
         }
+
+        var decryptedPayload = compressed
+        var actualMethod = entry.method
+        if entry.isAES {
+            guard let rawPassword = password, !rawPassword.isEmpty else {
+                throw ZipArchiveError.passwordRequired
+            }
+            guard let strength = entry.aesStrength, (1...3).contains(strength) else {
+                throw ZipArchiveError.encrypted
+            }
+            let info = ZipEncryption.AESInfo(
+                strength: strength,
+                actualMethod: entry.aesActualMethod ?? 0
+            )
+            guard let decrypted = ZipEncryption.decryptAES(compressed, password: rawPassword, info: info) else {
+                throw ZipArchiveError.wrongPassword
+            }
+            decryptedPayload = decrypted
+            actualMethod = info.actualMethod
+        } else if entry.encrypted {
+            guard let rawPassword = password, !rawPassword.isEmpty else {
+                throw ZipArchiveError.passwordRequired
+            }
+            let checkByte: UInt8
+            if entry.flags & 0x08 != 0 {
+                checkByte = UInt8((entry.dosTime >> 8) & 0xFF)
+            } else {
+                checkByte = UInt8((entry.crc >> 24) & 0xFF)
+            }
+            guard let decrypted = ZipEncryption.decryptZipCrypto(compressed, password: rawPassword, checkByte: checkByte) else {
+                throw ZipArchiveError.wrongPassword
+            }
+            decryptedPayload = decrypted
+        }
+
+        if entry.uncompressedSize == 0 && decryptedPayload.isEmpty {
+            return Data()
+        }
+
+        let result: Data
+        switch actualMethod {
+        case 0:
+            if decryptedPayload.count >= entry.uncompressedSize {
+                result = Data(decryptedPayload.prefix(entry.uncompressedSize))
+            } else {
+                result = decryptedPayload
+            }
+        case 8:
+            guard let inflated = inflateRaw(decryptedPayload, expectedSize: entry.uncompressedSize) else {
+                throw entry.encrypted ? ZipArchiveError.wrongPassword : ZipArchiveError.corrupt
+            }
+            result = inflated
+        case 99:
+            throw ZipArchiveError.encrypted
+        default:
+            throw ZipArchiveError.unsupportedMethod(actualMethod)
+        }
+
+        if entry.encrypted && entry.crc != 0 {
+            let actualCRC = ZipEncryption.crc32(result)
+            if actualCRC != entry.crc {
+                throw ZipArchiveError.wrongPassword
+            }
+        }
+        return result
     }
 
     private static func inflateRaw(_ compressed: Data, expectedSize: Int) -> Data? {
@@ -313,6 +395,11 @@ enum ZipArchive {
 }
 
 private extension Data {
+    func byte(at offset: Int) -> UInt8 {
+        guard offset >= 0, offset < count else { return 0 }
+        return self[startIndex + offset]
+    }
+
     func uint16LE(at offset: Int) -> UInt16 {
         guard offset >= 0, offset + 2 <= count else { return 0 }
         let base = startIndex + offset

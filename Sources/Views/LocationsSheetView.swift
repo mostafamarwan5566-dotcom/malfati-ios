@@ -72,16 +72,13 @@ struct LocationsSheetView: View {
 
                 Section {
                     Button {
-                        pickFolder()
+                        dismissThen {
+                            store.presentDownloadBrowser()
+                        }
                     } label: {
-                        Label("إضافة مجلد من الملفات…", systemImage: "folder.badge.plus")
+                        Label("فتح متصفح التنزيل (يحفظ في المجلد الحالي)", systemImage: "globe")
                             .font(.subheadline.weight(.semibold))
                     }
-                } footer: {
-                    Text("اختار من تطبيق الملفات المجلد اللي فيه ملفاتك زي Downloads أو أي مجلد تاني. iOS بيطلب إذنك مرة واحدة وبعدها المجلد يفضل محفوظ.\n\nملحوظة مهمة: في النسخ المثبتة يدويًا (Sideload / Feather) ممكن زرار Open في اختيار المجلد ميتفاعلش بسبب قيد من iOS نفسه. لو حصل كده استخدم الطرق الموثوقة اللي تحت.")
-                }
-
-                Section {
                     Button {
                         dismissThen {
                             DocumentPicker.present(mode: .files, allowsMultiple: true) { urls in
@@ -89,19 +86,26 @@ struct LocationsSheetView: View {
                             }
                         }
                     } label: {
-                        Label("استيراد ملفات من الملفات إلى المجلد الحالي", systemImage: "square.and.arrow.down")
-                            .font(.subheadline.weight(.semibold))
-                    }
-                    Button {
-                        store.openInFilesApp()
-                    } label: {
-                        Label("فتح مجلد «ملفاتي» في تطبيق الملفات", systemImage: "folder")
+                        Label("استيراد ملفات من الملفات", systemImage: "square.and.arrow.down")
                             .font(.subheadline.weight(.semibold))
                     }
                 } header: {
-                    Text("طرق موثوقة تشتغل دايمًا")
+                    Text("أسهل طريقة تجيب ملفات")
                 } footer: {
-                    Text("• «استيراد ملفات»: اختار أي عدد من الملفات (ZIP / RAR / أي حاجة) من Downloads أو غيرها وهتتنسخ جوه «ملفاتي» وتقدر تفك ضغطها وتعدّلها.\n• «فتح في تطبيق الملفات»: بيفتح تطبيق الملفات مباشرة على مجلد «ملفاتي» عشان تنقل إليه ملفات من Downloads بالسحب أو Move، وتشوف الملفات المستخرجة بسهولة.")
+                    Text("• «متصفح التنزيل»: افتح أي رابط تحميل (ZIP / RAR / أي ملف) والملف هيتحفظ فورًا جوه المجلد الحالي في «ملفاتي».\n• «استيراد ملفات»: اختار أي عدد من الملفات من Downloads أو غيرها وهتتنسخ جوه «ملفاتي».\n• من أي تطبيق تاني (الملفات، واتساب، تليجرام…): اضغط مطولًا على الملف ← مشاركة ← «ملفاتي» (أو Open in ملفاتي) — الملف هيتحفظ جوه التطبيق فورًا.")
+                }
+
+                Section {
+                    Button {
+                        pickFolder()
+                    } label: {
+                        Label("إضافة مجلد من الملفات…", systemImage: "folder.badge.plus")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                } header: {
+                    Text("ربط مجلد (تعديل مباشر)")
+                } footer: {
+                    Text("اختار مجلد زي Downloads أو أي مجلد من تطبيق الملفات عشان تتصفح وتعدّل الملفات في مكانها مباشرة.\n\nملحوظة: في النسخ المثبتة يدويًا (Sideload) ممكن iOS يمنع تأكيد اختيار المجلد. لو ده حصل، استخدم «متصفح التنزيل» أو «استيراد ملفات» أو شارك الملف إلى «ملفاتي» — كلها شغالة دايمًا.")
                 }
             }
             .listStyle(.insetGrouped)
@@ -148,11 +152,17 @@ struct LocationsSheetView: View {
     }
 
     private func pickFolder() {
-        DocumentPicker.present(mode: .folder, allowsMultiple: false) { urls in
-            guard let url = urls.first else { return }
-            if let id = store.addLocation(from: url) {
-                // Jump straight into the picked folder (and close this sheet).
-                store.openLocation(id: id)
+        let storeRef = store
+        dismiss()
+        // Present the system picker from the root controller after the sheet
+        // has finished dismissing; presenting from inside the sheet can break
+        // confirmation on some iOS versions.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+            DocumentPicker.present(mode: .folder, allowsMultiple: false) { urls in
+                guard let url = urls.first else { return }
+                if let id = storeRef.addLocation(from: url) {
+                    storeRef.openLocation(id: id)
+                }
             }
         }
     }

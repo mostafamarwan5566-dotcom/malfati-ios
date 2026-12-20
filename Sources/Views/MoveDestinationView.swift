@@ -1,17 +1,22 @@
 import SwiftUI
 
 struct MoveDestinationView: View {
-    let item: FileItem
+    let items: [FileItem]
     @EnvironmentObject private var store: FileStore
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
-            MoveFolderList(directory: store.rootDirectory, rootDirectory: store.rootDirectory, movingItem: item) { destination in
-                store.move(item: item, to: destination)
+            MoveFolderList(directory: store.rootDirectory, rootDirectory: store.rootDirectory, movingItems: items) { destination in
+                store.move(items: items, to: destination)
+                if items.count == 1 {
+                    store.endSelection()
+                } else {
+                    store.endSelection()
+                }
                 dismiss()
             }
-            .navigationTitle("نقل إلى…")
+            .navigationTitle(items.count > 1 ? "نقل \(items.count) عناصر" : "نقل إلى…")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -19,13 +24,14 @@ struct MoveDestinationView: View {
                 }
             }
         }
+        .environment(\.layoutDirection, .rightToLeft)
     }
 }
 
 private struct MoveFolderList: View {
     let directory: URL
     let rootDirectory: URL
-    let movingItem: FileItem
+    let movingItems: [FileItem]
     let onMove: (URL) -> Void
 
     private var displayName: String {
@@ -33,7 +39,9 @@ private struct MoveFolderList: View {
     }
 
     private var isCurrentParent: Bool {
-        directory.standardizedFileURL == movingItem.url.deletingLastPathComponent().standardizedFileURL
+        let dirStd = directory.standardizedFileURL
+        guard !movingItems.isEmpty else { return false }
+        return movingItems.allSatisfy { $0.url.deletingLastPathComponent().standardizedFileURL == dirStd }
     }
 
     private var subdirectories: [URL] {
@@ -43,12 +51,12 @@ private struct MoveFolderList: View {
             includingPropertiesForKeys: [.isDirectoryKey],
             options: [.skipsHiddenFiles]
         )) ?? []
-        let movingPath = movingItem.url.standardizedFileURL.path
         return urls.filter { url in
             let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
             if !isDir { return false }
-            if movingItem.isDirectory {
-                let path = url.standardizedFileURL.path
+            let path = url.standardizedFileURL.path
+            for item in movingItems where item.isDirectory {
+                let movingPath = item.url.standardizedFileURL.path
                 if path == movingPath || path.hasPrefix(movingPath + "/") { return false }
             }
             return true
@@ -66,7 +74,7 @@ private struct MoveFolderList: View {
                             .font(.system(size: 18, weight: .semibold))
                             .foregroundColor(.accentColor)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(isCurrentParent ? "ده مكان الملف الحالي" : "النقل إلى «\(displayName)»")
+                            Text(isCurrentParent ? "العناصر موجودة هنا بالفعل" : "النقل إلى «\(displayName)»")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundColor(isCurrentParent ? .secondary : .primary)
                             if !isCurrentParent {
@@ -104,7 +112,7 @@ private struct MoveFolderList: View {
         }
         .listStyle(.insetGrouped)
         .navigationDestination(for: URL.self) { destination in
-            MoveFolderList(directory: destination, rootDirectory: rootDirectory, movingItem: movingItem, onMove: onMove)
+            MoveFolderList(directory: destination, rootDirectory: rootDirectory, movingItems: movingItems, onMove: onMove)
         }
     }
 }

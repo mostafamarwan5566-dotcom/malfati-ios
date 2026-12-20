@@ -28,6 +28,7 @@ enum ZipWriter {
 
     private struct CentralRecord {
         let nameData: Data
+        let flags: UInt16
         let method: UInt16
         let dosTime: UInt16
         let dosDate: UInt16
@@ -40,10 +41,11 @@ enum ZipWriter {
 
     private static let maxDeflateSize: Int64 = 16 * 1024 * 1024
 
-    static func zip(items: [URL], to zipURL: URL, progress: ((Double) -> Void)? = nil) throws {
+    static func zip(items: [URL], to zipURL: URL, password: String? = nil, progress: ((Double) -> Void)? = nil) throws {
         let fm = FileManager.default
         let pending = try collect(items: items)
         guard !pending.isEmpty else { throw ZipWriterError.emptySelection }
+        let passwordValue: String? = (password?.isEmpty == false) ? password : nil
         if fm.fileExists(atPath: zipURL.path) {
             try? fm.removeItem(at: zipURL)
         }
@@ -82,11 +84,11 @@ enum ZipWriter {
             let localOffset = UInt32(offset)
 
             if item.isDirectory {
-                let header = localHeader(nameData: nameData, method: 0, dosTime: dosTime, dosDate: dosDate, crc: 0, compressedSize: 0, uncompressedSize: 0)
+                let header = localHeader(nameData: nameData, flags: 0x0800, method: 0, dosTime: dosTime, dosDate: dosDate, crc: 0, compressedSize: 0, uncompressedSize: 0)
                 try write(header, to: handle, offset: &offset)
                 try write(nameData, to: handle, offset: &offset)
                 records.append(CentralRecord(
-                    nameData: nameData, method: 0, dosTime: dosTime, dosDate: dosDate,
+                    nameData: nameData, flags: 0x0800, method: 0, dosTime: dosTime, dosDate: dosDate,
                     crc: 0, compressedSize: 0, uncompressedSize: 0,
                     localOffset: localOffset, externalAttributes: external
                 ))
@@ -110,14 +112,20 @@ enum ZipWriter {
                     method = 8
                     payload = deflated
                 }
+                var flags: UInt16 = 0x0800
+                if let pw = passwordValue {
+                    let checkByte = UInt8((crc >> 24) & 0xFF)
+                    payload = ZipEncryption.encryptZipCrypto(payload, password: pw, checkByte: checkByte)
+                    flags = 0x0801
+                }
                 let compressedSize = UInt32(payload.count)
                 let uncompressedSize = UInt32(data.count)
-                let header = localHeader(nameData: nameData, method: method, dosTime: dosTime, dosDate: dosDate, crc: crc, compressedSize: compressedSize, uncompressedSize: uncompressedSize)
+                let header = localHeader(nameData: nameData, flags: flags, method: method, dosTime: dosTime, dosDate: dosDate, crc: crc, compressedSize: compressedSize, uncompressedSize: uncompressedSize)
                 try write(header, to: handle, offset: &offset)
                 try write(nameData, to: handle, offset: &offset)
                 try write(payload, to: handle, offset: &offset)
                 records.append(CentralRecord(
-                    nameData: nameData, method: method, dosTime: dosTime, dosDate: dosDate,
+                    nameData: nameData, flags: flags, method: method, dosTime: dosTime, dosDate: dosDate,
                     crc: crc, compressedSize: compressedSize, uncompressedSize: uncompressedSize,
                     localOffset: localOffset, externalAttributes: external
                 ))
@@ -129,13 +137,27 @@ enum ZipWriter {
                     throw ZipWriterError.cannotRead(item.archivePath)
                 }
                 let size32 = UInt32(item.size)
-                let header = localHeader(nameData: nameData, method: 0, dosTime: dosTime, dosDate: dosDate, crc: crc, compressedSize: size32, uncompressedSize: size32)
+                var flags: UInt16 = 0x0800
+                var compressedSize = size32
+                var encryptedHeader = Data()
+                if let pw = passwordValue {
+                    let checkByte = UInt8((crc >> 24) & 0xFF)
+                    encryptedHeader = ZipEncryption.zipCryptoHeader(password: pw, checkByte: checkByte)
+                    flags = 0x0801
+                    compressedSize = size32 + UInt32(encryptedHeader.count)
+                }
+                let header = localHeader(nameData: nameData, flags: flags, method: 0, dosTime: dosTime, dosDate: dosDate, crc: crc, compressedSize: compressedSize, uncompressedSize: size32)
                 try write(header, to: handle, offset: &offset)
                 try write(nameData, to: handle, offset: &offset)
-                try streamFile(item.sourceURL, to: handle, offset: &offset)
+                if let pw = passwordValue {
+                    try write(encryptedHeader, to: handle, offset: &offset)
+                    try streamEncryptedFile(item.sourceURL, password: pw, to: handle, offset: &offset)
+                } else {
+                    try streamFile(item.sourceURL, to: handle, offset: &offset)
+                }
                 records.append(CentralRecord(
-                    nameData: nameData, method: 0, dosTime: dosTime, dosDate: dosDate,
-                    crc: crc, compressedSize: size32, uncompressedSize: size32,
+                    nameData: nameData, flags: flags, method: 0, dosTime: dosTime, dosDate: dosDate,
+                    crc: crc, compressedSize: compressedSize, uncompressedSize: size32,
                     localOffset: localOffset, externalAttributes: external
                 ))
             }
@@ -149,7 +171,7 @@ enum ZipWriter {
             cdData.appendLE(uint32: 0x02014b50)
             cdData.appendLE(uint16: 0x031E)
             cdData.appendLE(uint16: 20)
-            cdData.appendLE(uint16: 0x0800)
+            cdData.appendLE(uint16: record.flags)
             cdData.appendLE(uint16: record.method)
             cdData.appendLE(uint16: record.dosTime)
             cdData.appendLE(uint16: record.dosDate)
@@ -242,11 +264,11 @@ enum ZipWriter {
 
     // MARK: - Binary helpers
 
-    private static func localHeader(nameData: Data, method: UInt16, dosTime: UInt16, dosDate: UInt16, crc: UInt32, compressedSize: UInt32, uncompressedSize: UInt32) -> Data {
+    private static func localHeader(nameData: Data, flags: UInt16, method: UInt16, dosTime: UInt16, dosDate: UInt16, crc: UInt32, compressedSize: UInt32, uncompressedSize: UInt32) -> Data {
         var header = Data()
         header.appendLE(uint32: 0x04034b50)
         header.appendLE(uint16: 20)
-        header.appendLE(uint16: 0x0800)
+        header.appendLE(uint16: flags)
         header.appendLE(uint16: method)
         header.appendLE(uint16: dosTime)
         header.appendLE(uint16: dosDate)
@@ -284,6 +306,28 @@ enum ZipWriter {
             }
             guard let chunk = chunk, !chunk.isEmpty else { break }
             try write(chunk, to: handle, offset: &offset)
+        }
+    }
+
+    private static func streamEncryptedFile(_ url: URL, password: String, to handle: FileHandle, offset: inout UInt64) throws {
+        let source: FileHandle
+        do {
+            source = try FileHandle(forReadingFrom: url)
+        } catch {
+            throw ZipWriterError.cannotRead(url.lastPathComponent)
+        }
+        defer { try? source.close() }
+        var state = ZipEncryption.ZipCryptoState(password: password)
+        while true {
+            let chunk: Data?
+            do {
+                chunk = try source.read(upToCount: 1024 * 1024)
+            } catch {
+                throw ZipWriterError.cannotRead(url.lastPathComponent)
+            }
+            guard let chunk = chunk, !chunk.isEmpty else { break }
+            let encrypted = ZipEncryption.encryptZipCryptoChunk(chunk, state: &state)
+            try write(encrypted, to: handle, offset: &offset)
         }
     }
 
