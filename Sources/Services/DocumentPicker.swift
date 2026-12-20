@@ -10,6 +10,7 @@ final class DocumentPicker: NSObject, UIDocumentPickerDelegate {
     }
 
     private var completion: (([URL]) -> Void)?
+    private var mode: Mode = .files
     private static var activePicker: DocumentPicker?
 
     static func present(mode: Mode, allowsMultiple: Bool, completion: @escaping ([URL]) -> Void) {
@@ -24,6 +25,7 @@ final class DocumentPicker: NSObject, UIDocumentPickerDelegate {
         picker.allowsMultipleSelection = allowsMultiple
         picker.shouldShowFileExtensions = true
         let delegate = DocumentPicker()
+        delegate.mode = mode
         delegate.completion = completion
         picker.delegate = delegate
         activePicker = delegate
@@ -50,14 +52,41 @@ final class DocumentPicker: NSObject, UIDocumentPickerDelegate {
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         let handler = completion
+        let resolved = mode == .files ? DocumentPicker.unwrapCopiedFiles(urls) : urls
         cleanup()
         // Wait for the system picker dismissal to finish before presenting UI.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-            handler?(urls)
+            handler?(resolved)
         }
     }
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
         cleanup()
+    }
+
+    /// With `asCopy: true` some picker configurations hand back a temporary
+    /// folder wrapping the single copied file; unwrap it so the file keeps its name.
+    private static func unwrapCopiedFiles(_ urls: [URL]) -> [URL] {
+        let fm = FileManager.default
+        var result: [URL] = []
+        for url in urls {
+            var isDirectory: ObjCBool = false
+            if fm.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue {
+                let children = (try? fm.contentsOfDirectory(
+                    at: url,
+                    includingPropertiesForKeys: [.isDirectoryKey],
+                    options: [.skipsHiddenFiles]
+                )) ?? []
+                if children.count == 1, let only = children.first {
+                    var childIsDirectory: ObjCBool = false
+                    if fm.fileExists(atPath: only.path, isDirectory: &childIsDirectory), !childIsDirectory.boolValue {
+                        result.append(only)
+                        continue
+                    }
+                }
+            }
+            result.append(url)
+        }
+        return result
     }
 }
