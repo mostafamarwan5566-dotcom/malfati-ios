@@ -89,6 +89,14 @@ struct LocationsSheetView: View {
                     Button("تم") { dismiss() }
                 }
             }
+            .alert("إضافة مجلد", isPresented: Binding(
+                get: { store.locationAlertMessage != nil },
+                set: { if !$0 { store.locationAlertMessage = nil } }
+            )) {
+                Button("تمام", role: .cancel) { store.locationAlertMessage = nil }
+            } message: {
+                Text(store.locationAlertMessage ?? "")
+            }
         }
         .environment(\.layoutDirection, .rightToLeft)
     }
@@ -117,9 +125,11 @@ struct LocationsSheetView: View {
     }
 
     private func pickFolder() {
-        DocumentPicker.present(mode: .folder, allowsMultiple: true) { urls in
-            for url in urls {
-                store.addLocation(from: url)
+        DocumentPicker.present(mode: .folder, allowsMultiple: false) { urls in
+            guard let url = urls.first else { return }
+            if let id = store.addLocation(from: url) {
+                // Jump straight into the picked folder (and close this sheet).
+                store.openLocation(id: id)
             }
         }
     }

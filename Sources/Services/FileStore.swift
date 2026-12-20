@@ -53,6 +53,7 @@ final class FileStore: ObservableObject {
     @Published var showLocationsSheet = false
     @Published private(set) var savedLocations: [SavedLocation] = []
     @Published private(set) var locationsRevision = 0
+    @Published var locationAlertMessage: String?
 
     let rootDirectory: URL
     private var toastWorkItem: DispatchWorkItem?
@@ -215,14 +216,17 @@ final class FileStore: ObservableObject {
             guard let url = try? URL(resolvingBookmarkData: saved.bookmark, options: [], relativeTo: nil, bookmarkDataIsStale: &stale) else {
                 continue
             }
+            // For folders provided by the local Files provider,
+            // startAccessingSecurityScopedResource() can legitimately return
+            // false even though the folder is accessible. Keep the location.
             if url.startAccessingSecurityScopedResource() {
                 activeScopedURLs.append(url)
-                if stale, let refreshed = try? url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil) {
-                    saved.bookmark = refreshed
-                }
-                kept.append(saved)
-                resolvedLocations[saved.id] = url
             }
+            if stale, let refreshed = try? url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil) {
+                saved.bookmark = refreshed
+            }
+            kept.append(saved)
+            resolvedLocations[saved.id] = url
         }
         savedLocations = kept
         if kept.count != decoded.count {
@@ -237,34 +241,31 @@ final class FileStore: ObservableObject {
         locationsRevision += 1
     }
 
-    func addLocation(from url: URL) {
-        let alreadyExists = externalLocations.contains { $0.url.standardizedFileURL.path == url.standardizedFileURL.path }
-        if alreadyExists {
-            showToast("المجلد «\(url.lastPathComponent)» مضاف بالفعل.")
-            return
+    @discardableResult
+    func addLocation(from url: URL) -> UUID? {
+        if let existing = externalLocations.first(where: { $0.url.standardizedFileURL.path == url.standardizedFileURL.path }) {
+            return existing.id
         }
-        guard url.startAccessingSecurityScopedResource() else {
-            showToast("تعذّر الوصول للمجلد المختار من تطبيق الملفات.")
-            return
-        }
+        let scoped = url.startAccessingSecurityScopedResource()
         do {
             let bookmark = try url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
             let name = url.lastPathComponent.isEmpty ? "مجلد" : url.lastPathComponent
             let saved = SavedLocation(id: UUID(), name: name, bookmark: bookmark)
             savedLocations.append(saved)
             resolvedLocations[saved.id] = url
-            activeScopedURLs.append(url)
+            if scoped { activeScopedURLs.append(url) }
             persistLocations()
-            showToast("تمت إضافة «\(name)» — افتحه من المواقع وعدّل ملفاته مباشرة.")
+            return saved.id
         } catch {
-            url.stopAccessingSecurityScopedResource()
-            showToast("تعذّر حفظ إذن المجلد: \(error.localizedDescription)")
+            if scoped { url.stopAccessingSecurityScopedResource() }
+            locationAlertMessage = "تعذّر حفظ إذن المجلد «\(url.lastPathComponent)»: \(error.localizedDescription)"
+            return nil
         }
     }
 
     func removeLocation(id: UUID) {
         guard let index = savedLocations.firstIndex(where: { $0.id == id }) else { return }
-        if let url = resolvedLocations[id] {
+        if let url = resolvedLocations[id], activeScopedURLs.contains(url) {
             url.stopAccessingSecurityScopedResource()
             activeScopedURLs.removeAll { $0 == url }
         }
