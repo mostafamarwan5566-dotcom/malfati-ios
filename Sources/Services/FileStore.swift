@@ -281,6 +281,26 @@ final class FileStore: ObservableObject {
         }
     }
 
+    /// Opens the Files app directly inside the app's Documents folder
+    /// (`shareddocuments://` scheme). Lets users manage/move files without
+    /// relying on the folder security-scoped picker.
+    @discardableResult
+    func openInFilesApp() -> Bool {
+        let documents = rootDirectory.standardizedFileURL
+        let encoded = documents.path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? documents.path
+        guard let url = URL(string: "shareddocuments://\(encoded)") else {
+            locationAlertMessage = "تعذّر فتح تطبيق الملفات."
+            return false
+        }
+        UIApplication.shared.open(url, options: [:]) { [weak self] success in
+            guard !success else { return }
+            DispatchQueue.main.async {
+                self?.locationAlertMessage = "تعذّر فتح تطبيق «الملفات» تلقائيًا. افتح تطبيق الملفات يدويًا وروح إلى «On My iPhone» ثم مجلد «ملفاتي»."
+            }
+        }
+        return true
+    }
+
     func openLocation(id: UUID?) {
         searchText = ""
         if let id = id, let url = resolvedLocations[id] {

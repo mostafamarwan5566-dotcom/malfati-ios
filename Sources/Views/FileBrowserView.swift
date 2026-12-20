@@ -121,6 +121,11 @@ struct FileBrowserView: View {
                 } label: {
                     Label("استيراد مجلد", systemImage: "folder.badge.plus")
                 }
+                Button {
+                    store.openInFilesApp()
+                } label: {
+                    Label("فتح «ملفاتي» في تطبيق الملفات", systemImage: "folder")
+                }
                 Divider()
                 Button {
                     store.createFolder()
@@ -317,29 +322,29 @@ struct FileBrowserView: View {
             if store.searchText.isEmpty {
                 Text("المجلد فاضي")
                     .font(.headline.weight(.bold))
-                Text("اضغط + لاستيراد ملفات أو مجلدات، أو انسخ ملفات من تطبيق «الملفات» إلى مجلد «ملفاتي».")
+                Text("استورد ملفاتك من تطبيق «الملفات» (ZIP / RAR / أي ملف)، أو افتح مجلد «ملفاتي» جوه تطبيق الملفات وانقل إليه ملفاتك بسهولة.")
                     .font(.footnote)
                     .foregroundColor(.secondary)
                     .multilineTextAlignment(.center)
-                    .padding(.horizontal, 34)
-                HStack(spacing: 12) {
+                    .padding(.horizontal, 28)
+                HStack(spacing: 10) {
                     Button {
                         pickFiles()
                     } label: {
                         Label("استيراد ملفات", systemImage: "square.and.arrow.down")
                             .font(.footnote.weight(.bold))
-                            .padding(.horizontal, 16)
+                            .padding(.horizontal, 14)
                             .padding(.vertical, 11)
                             .background(Color.accentColor, in: Capsule())
                             .foregroundColor(.white)
                     }
                     .buttonStyle(.plain)
                     Button {
-                        store.createFolder()
+                        store.openInFilesApp()
                     } label: {
-                        Label("مجلد جديد", systemImage: "folder.fill.badge.plus")
+                        Label("فتح في الملفات", systemImage: "folder")
                             .font(.footnote.weight(.bold))
-                            .padding(.horizontal, 16)
+                            .padding(.horizontal, 14)
                             .padding(.vertical, 11)
                             .background(Color.primary.opacity(0.08), in: Capsule())
                             .foregroundColor(.primary)
@@ -350,7 +355,7 @@ struct FileBrowserView: View {
                 Button {
                     store.showLocationsSheet = true
                 } label: {
-                    Label("أضف مجلد Downloads أو أي مجلد من الملفات", systemImage: "folder")
+                    Label("إضافة مجلد من الملفات (Downloads…) أو مجلد جديد", systemImage: "folder.badge.plus")
                         .font(.caption.weight(.semibold))
                         .foregroundColor(.accentColor)
                         .padding(.top, 2)

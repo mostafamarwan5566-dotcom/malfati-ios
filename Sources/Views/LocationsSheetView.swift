@@ -78,7 +78,30 @@ struct LocationsSheetView: View {
                             .font(.subheadline.weight(.semibold))
                     }
                 } footer: {
-                    Text("اختار من تطبيق الملفات المجلد اللي فيه ملفاتك زي Downloads أو أي مجلد تاني. iOS بيطلب إذنك مرة واحدة وبعدها المجلد يفضل محفوظ. (ممكن تختار أكتر من مجلد مرة واحدة لو حبيت.)")
+                    Text("اختار من تطبيق الملفات المجلد اللي فيه ملفاتك زي Downloads أو أي مجلد تاني. iOS بيطلب إذنك مرة واحدة وبعدها المجلد يفضل محفوظ.\n\nملحوظة مهمة: في النسخ المثبتة يدويًا (Sideload / Feather) ممكن زرار Open في اختيار المجلد ميتفاعلش بسبب قيد من iOS نفسه. لو حصل كده استخدم الطرق الموثوقة اللي تحت.")
+                }
+
+                Section {
+                    Button {
+                        dismissThen {
+                            DocumentPicker.present(mode: .files, allowsMultiple: true) { urls in
+                                store.importFiles(urls)
+                            }
+                        }
+                    } label: {
+                        Label("استيراد ملفات من الملفات إلى المجلد الحالي", systemImage: "square.and.arrow.down")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    Button {
+                        store.openInFilesApp()
+                    } label: {
+                        Label("فتح مجلد «ملفاتي» في تطبيق الملفات", systemImage: "folder")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                } header: {
+                    Text("طرق موثوقة تشتغل دايمًا")
+                } footer: {
+                    Text("• «استيراد ملفات»: اختار أي عدد من الملفات (ZIP / RAR / أي حاجة) من Downloads أو غيرها وهتتنسخ جوه «ملفاتي» وتقدر تفك ضغطها وتعدّلها.\n• «فتح في تطبيق الملفات»: بيفتح تطبيق الملفات مباشرة على مجلد «ملفاتي» عشان تنقل إليه ملفات من Downloads بالسحب أو Move، وتشوف الملفات المستخرجة بسهولة.")
                 }
             }
             .listStyle(.insetGrouped)
@@ -132,5 +155,10 @@ struct LocationsSheetView: View {
                 store.openLocation(id: id)
             }
         }
+    }
+
+    private func dismissThen(_ action: @escaping () -> Void) {
+        dismiss()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: action)
     }
 }
